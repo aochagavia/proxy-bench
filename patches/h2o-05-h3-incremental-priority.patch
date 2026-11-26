@@ -1,0 +1,38 @@
+--- a/lib/http3/server.c
++++ b/lib/http3/server.c
+@@ -444,6 +444,17 @@
+     }
+ }
+ 
++/* proxy-bench: with BENCH_H3_INCREMENTAL set, every request stream is scheduled as incremental (RFC 9218), whatever the client
++ * asked for. Streams of the same urgency then share the connection round-robin, instead of each non-incremental response being
++ * sent to completion before the next one starts (which holds a latency probe back until a concurrent download finishes). */
++static int force_incremental(void)
++{
++    static int cached = -1;
++    if (cached == -1)
++        cached = getenv("BENCH_H3_INCREMENTAL") != NULL;
++    return cached;
++}
++
+ static struct st_h2o_http3_server_conn_t *get_conn(struct st_h2o_http3_server_stream_t *stream)
+ {
+     return (void *)stream->req.conn;
+@@ -467,6 +478,8 @@
+     /* update priority, using provided value as the base */
+     stream->scheduler.priority = base;
+     h2o_absprio_parse_priority(value, len, &stream->scheduler.priority);
++    if (force_incremental())
++        stream->scheduler.priority.incremental = 1;
+ 
+     if (reactivate)
+         req_scheduler_activate(&get_conn(stream)->scheduler.reqs, &stream->scheduler, req_scheduler_compare_stream_id);
+@@ -1647,6 +1660,8 @@
+             stream->scheduler.priority.incremental = 1;
+         }
+     }
++    if (force_incremental())
++        stream->scheduler.priority.incremental = 1;
+ 
+     /* special handling of CONNECT method */
+     if (is_connect)

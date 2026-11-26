@@ -14,7 +14,7 @@ fi
 echo "speedtest-server on CPU $SERVER_CPU, connect-proxy on CPU $PROXY_CPU"
 trap 'kill $(jobs -p) 2>/dev/null; wait' EXIT INT TERM
 # shellcheck disable=SC2086
-CPU="$SERVER_CPU" scripts/run-speedtest-server.sh ${SERVER_ARGS:-} > >(tee logs/speedtest-server.log) 2>&1 &
+CPU="$SERVER_CPU" BENCH_H3_INCREMENTAL=1 scripts/run-speedtest-server.sh ${SERVER_ARGS:-} > >(tee logs/speedtest-server.log) 2>&1 &
 # shellcheck disable=SC2086
-CPU="$PROXY_CPU" scripts/run-connect-proxy.sh ${PROXY_ARGS:-} > >(tee logs/connect-proxy.log) 2>&1 &
+env -u BENCH_H3_INCREMENTAL CPU="$PROXY_CPU" scripts/run-connect-proxy.sh ${PROXY_ARGS:-} > >(tee logs/connect-proxy.log) 2>&1 &
 wait
