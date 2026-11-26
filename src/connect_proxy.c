@@ -246,10 +246,10 @@ static void register_observer(h2o_pathconf_t *pathconf)
     handler->supports_request_streaming = 1;
 }
 
-static void usage(const char *cmd)
+static void usage(const char *cmd, const bench_listen_opts_t *opts)
 {
     fprintf(stderr, "Usage: %s [options]\n", cmd);
-    bench_print_listen_usage();
+    bench_print_listen_usage(opts);
     fprintf(stderr,
             "  --allow ADDR:PORT    allow tunnels to this destination; may be repeated. ADDR is an IP address (optionally with\n"
             "                       /mask) matched against the resolved destination; PORT may be a range (a-b) or *.\n"
@@ -260,7 +260,13 @@ static void usage(const char *cmd)
 
 int main(int argc, char **argv)
 {
-    bench_listen_opts_t opts = {.name = "connect-proxy", .default_port = 4433, .cpu = -1, .enable_h3 = 1};
+    /* CONNECT-UDP carries the origin's QUIC packets in DATAGRAM frames, so ours must be larger than the origin's by the framing
+     * overhead. At quicly's default of 1280 bytes they aren't: a client whose Initial packets are below 1280 bytes (Firefox's
+     * are) never receives a 1280-byte packet from a quicly origin, as quicly silently drops DATAGRAM payloads that don't fit.
+     * A client's PMTUD doesn't help, as it only sizes the client's packets. 1452 fits a 1500-byte MTU over IPv6 as well as IPv4,
+     * and is the most quic-go accepts (larger packets don't reach it at all). */
+    bench_listen_opts_t opts = {
+        .name = "connect-proxy", .default_port = 4433, .cpu = -1, .enable_h3 = 1, .initial_udp_payload = 1452};
     const char *allow[MAX_ACL_ENTRIES];
     size_t num_allow = 0;
     int access_log = 1;
@@ -278,7 +284,7 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--no-access-log") == 0) {
             access_log = 0;
         } else {
-            usage(argv[0]);
+            usage(argv[0], &opts);
         }
     }
     if (num_allow == 0) {

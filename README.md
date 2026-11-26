@@ -55,6 +55,8 @@ Useful options:
 - `--listen HOST:PORT` (repeatable) changes the listen addresses.
 - On the proxy, `--allow ADDR[/MASK]:PORT[-PORT]` (repeatable) replaces the allowlist.
 - On the server, `--alt-svc` advertises HTTP/3 via `Alt-Svc`.
+- `--quic-initial-udp-payload N` sets the size of the QUIC packets sent, which quicly only raises to the size of the client's
+  Initial packets (it does no path MTU discovery). The proxy defaults to 1452 bytes instead of quicly's 1280.
 - To use other hostnames or IPs, regenerate the certificates, e.g.
   `EXTRA_SANS="DNS:speedtest.test,IP:10.0.0.2" scripts/gen-cert.sh speedtest-server`.
 

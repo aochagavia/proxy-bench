@@ -24,6 +24,9 @@ typedef struct {
     const char *key_file;  /* PEM private key */
     int cpu;               /* CPU to pin to, -1 = don't pin */
     int enable_h3;         /* listen for HTTP/3 on UDP */
+    /* QUIC packet size to send before anything is known about the path, 0 = quicly's default (1280). quicly does no PMTUD: it
+     * only raises this to the size of the client's largest Initial packet, and never above it later on. */
+    unsigned initial_udp_payload;
 } bench_listen_opts_t;
 
 /**
@@ -62,7 +65,7 @@ const char *bench_peer_addr(h2o_conn_t *conn, char *buf, size_t bufsz);
  * Parses common CLI options. Returns 1 if the option at argv[*i] was consumed (advancing *i if it took an argument), 0 otherwise.
  */
 int bench_parse_listen_opt(bench_listen_opts_t *opts, int argc, char **argv, int *i);
-void bench_print_listen_usage(void);
+void bench_print_listen_usage(const bench_listen_opts_t *opts);
 
 /**
  * Milliseconds elapsed since `since`.

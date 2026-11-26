@@ -169,14 +169,19 @@ void bench_setup_signals(void)
 /* ---------------------------------------------------------------------------------------------------------------------------- */
 /* CLI */
 
-void bench_print_listen_usage(void)
+void bench_print_listen_usage(const bench_listen_opts_t *opts)
 {
     fprintf(stderr, "  --listen HOST:PORT   address to listen on, TCP (HTTP/1.1, HTTP/2) and UDP (HTTP/3); may be repeated.\n"
                     "                       IPv6 addresses must be bracketed. Default: 127.0.0.1 and [::1] on the default port\n"
                     "  --cert FILE          PEM certificate\n"
                     "  --key FILE           PEM private key\n"
                     "  --cpu N              pin the process to CPU N (default: don't pin)\n"
-                    "  --no-h3              do not listen for HTTP/3\n");
+                    "  --no-h3              do not listen for HTTP/3\n"
+                    "  --quic-initial-udp-payload N\n"
+                    "                       size of the QUIC packets to send, unless the client's Initial packets are larger\n"
+                    "                       (1200-1472, default: %u). quicly does no path MTU discovery, so this is final.\n"
+                    "                       quic-go clients drop packets above 1452 bytes\n",
+            opts->initial_udp_payload != 0 ? opts->initial_udp_payload : 1280);
 }
 
 static void parse_hostport(const char *arg, const char **host, unsigned short *port)
@@ -220,6 +225,13 @@ int bench_parse_listen_opt(bench_listen_opts_t *opts, int argc, char **argv, int
         opts->cpu = atoi(TAKE_ARG());
     } else if (strcmp(arg, "--no-h3") == 0) {
         opts->enable_h3 = 0;
+    } else if (strcmp(arg, "--quic-initial-udp-payload") == 0) {
+        const char *v = TAKE_ARG();
+        long n = strtol(v, NULL, 10);
+        /* the upper bound is what fits h2o's send buffers (1500 bytes per packet, see h2o_http3_send) */
+        if (n < 1200 || n > 1472)
+            fatal("invalid --quic-initial-udp-payload (expected 1200-1472): %s", v);
+        opts->initial_udp_payload = (unsigned)n;
     } else {
         return 0;
     }
@@ -455,6 +467,8 @@ void bench_start_listeners(h2o_context_t *ctx, h2o_globalconf_t *globalconf, con
     if (opts.enable_h3) {
         qctx = h2o_mem_alloc(sizeof(*qctx));
         *qctx = quicly_spec_context;
+        if (opts.initial_udp_payload != 0)
+            qctx->initial_egress_max_udp_payload_size = (uint16_t)opts.initial_udp_payload;
         qctx->tls = setup_picotls(&opts);
         uint8_t secret[PTLS_SHA256_DIGEST_SIZE];
         ptls_openssl_random_bytes(secret, sizeof(secret));

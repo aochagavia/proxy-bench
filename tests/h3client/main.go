@@ -48,6 +48,8 @@ var (
 	postBytes   = flag.Int64("post", -1, "only do a single POST /__up?bytes=N")
 	quick       = flag.Bool("quick", false, "run a shorter speed test sequence")
 	cpuProfile  = flag.String("cpuprofile", "", "write a Go CPU profile to this file")
+	proxyPkt    = flag.Int("proxy-initial-packet-size", 1350, "size of the Initial packets sent to the -proxy, which a quicly "+
+		"proxy adopts as its packet size if above 1280 (Firefox sends ~1252)")
 	smallPkts   = flag.Bool("small-packets", false, "use 1200-byte packets without PMTUD even without -proxy (as done through a proxy)")
 )
 
@@ -249,7 +251,7 @@ func openTunnel(origin *url.URL) (net.PacketConn, func()) {
 	if !*useCapsules && !*rawDgrams {
 		tr := &masque.Transport{
 			TLSClientConfig: proxyTLS,
-			QUICConfig:      &quic.Config{EnableDatagrams: true, InitialPacketSize: 1350},
+			QUICConfig:      &quic.Config{EnableDatagrams: true, InitialPacketSize: uint16(*proxyPkt)},
 		}
 		req, err := masque.NewRequest(ctx, template, target)
 		if err != nil {
@@ -265,7 +267,7 @@ func openTunnel(origin *url.URL) (net.PacketConn, func()) {
 	}
 
 	// Raw modes. Capsules: HTTP Datagrams disabled on the proxy connection (no SETTINGS_H3_DATAGRAM, no QUIC DATAGRAM frames).
-	qconn, err := quic.DialAddr(ctx, proxy.Host, proxyTLS, &quic.Config{InitialPacketSize: 1350, EnableDatagrams: *rawDgrams})
+	qconn, err := quic.DialAddr(ctx, proxy.Host, proxyTLS, &quic.Config{InitialPacketSize: uint16(*proxyPkt), EnableDatagrams: *rawDgrams})
 	if err != nil {
 		log.Fatalf("dialing proxy %s: %v", proxy.Host, err)
 	}

@@ -242,10 +242,10 @@ static h2o_handler_t *register_handler(h2o_pathconf_t *pathconf, int (*on_req)(h
     return handler;
 }
 
-static void usage(const char *cmd)
+static void usage(const char *cmd, const bench_listen_opts_t *opts)
 {
     fprintf(stderr, "Usage: %s [options]\n", cmd);
-    bench_print_listen_usage();
+    bench_print_listen_usage(opts);
     fprintf(stderr, "  --docroot DIR        serve static files from DIR at / (optional)\n"
                     "  --alt-svc            advertise HTTP/3 via the Alt-Svc response header\n"
                     "  --no-access-log      do not log requests\n");
@@ -269,7 +269,7 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--no-access-log") == 0) {
             access_log = 0;
         } else {
-            usage(argv[0]);
+            usage(argv[0], &opts);
         }
     }
 
