@@ -6,7 +6,7 @@
  *   POST /__up?bytes=N     consumes the request body and responds with an empty 200
  *   POST /__results        accepts the final results the client posts (logAimApiUrl), responds with "{}"
  *   OPTIONS *              CORS preflight
- *   GET  /...              static files from --docroot (e.g. a page embedding the speed test client)
+ *   GET  /...              static files from --docroot (e.g. a page embedding the speed test client), with CORS
  *
  * All API responses carry the CORS / Timing-Allow-Origin / Server-Timing headers the client relies on.
  */
@@ -318,6 +318,15 @@ int main(int argc, char **argv)
                 fprintf(stderr, "--docroot %s is not a directory\n", docroot);
                 exit(1);
             }
+            /* CORS on static files, so a page served from another origin can import the speed test client from here
+             * (module scripts are always fetched in CORS mode) */
+            static h2o_iovec_t acao_name = {H2O_STRLIT("access-control-allow-origin")};
+            static h2o_headers_command_arg_t acao_arg = {&acao_name, {H2O_STRLIT("*")}};
+            static h2o_headers_command_t static_headers[] = {
+                {H2O_HEADERS_CMD_SET, &acao_arg, 1, H2O_HEADERS_CMD_WHEN_FINAL},
+                {H2O_HEADERS_CMD_NULL},
+            };
+            h2o_headers_register(pathconf, static_headers);
             h2o_file_register(pathconf, docroot, NULL, NULL, 0);
         }
         if (log_fmt != NULL)

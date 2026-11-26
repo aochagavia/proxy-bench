@@ -10,7 +10,8 @@ A speed test server and a MASQUE-style forward proxy for benchmarking Firefox's 
   - `POST /__results` accepts the final results the client posts.
   - API responses carry the relevant headers for the client: CORS, `Timing-Allow-Origin` and
     `Server-Timing: cfRequestDuration;dur=…`.
-  - `--docroot www` serves `www/index.html`, a page that runs the real client against the server, for browser runs.
+  - `--docroot www` serves `www/index.html`, a page that runs the real client against the server, for browser runs. Static files carry
+    `Access-Control-Allow-Origin: *`, so pages on other origins can import `www/speedtest.js`.
 - **`connect-proxy`** handles tunnels only:
   - HTTP CONNECT (TCP) over HTTP/1.1, HTTP/2 and HTTP/3.
   - CONNECT-UDP (RFC 9298, `/.well-known/masque/udp/{host}/{port}/`) over HTTP/3, with UDP payloads carried as HTTP Datagrams
