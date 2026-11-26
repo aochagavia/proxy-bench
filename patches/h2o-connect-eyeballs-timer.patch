@@ -1,0 +1,14 @@
+diff --git a/lib/handler/connect.c b/lib/handler/connect.c
+index e02077c..a231e88 100644
+--- a/lib/handler/connect.c
++++ b/lib/handler/connect.c
+@@ -675,6 +675,9 @@ static void tcp_on_connect(h2o_socket_t *_sock, const char *err)
+         set_last_error(self, ERROR_CLASS_CONNECT, err);
+         h2o_socket_close(self->sock);
+         self->sock = NULL;
++        /* the connection attempt delay timer is pending; cancel it, as we move on to the next address right away */
++        if (h2o_timer_is_linked(&self->eyeball_delay))
++            h2o_timer_unlink(&self->eyeball_delay);
+         try_connect(self);
+         return;
+     }

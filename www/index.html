@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>proxy-bench speed test</title>
+  <style>
+    body { font: 15px/1.5 system-ui, sans-serif; max-width: 52em; margin: 2em auto; padding: 0 1em; }
+    table { border-collapse: collapse; margin: 1em 0; }
+    td, th { padding: .2em 1em .2em 0; text-align: left; }
+    #log { font: 12px/1.4 ui-monospace, monospace; white-space: pre-wrap; background: #f4f4f4; padding: .5em; max-height: 30em; overflow: auto; }
+  </style>
+</head>
+<body>
+  <h1>Speed test</h1>
+  <p>Runs the <a href="https://www.npmjs.com/package/@cloudflare/speedtest">@cloudflare/speedtest</a> client against this server
+    (<code>/__down</code>, <code>/__up</code>). Append <code>?quick</code> to the URL for an abridged run, or <code>?autostart</code>
+    to start immediately.</p>
+  <button id="start">Start</button>
+  <table>
+    <tr><th>Status</th><td id="status">idle</td></tr>
+    <tr><th>Download</th><td id="download">–</td></tr>
+    <tr><th>Upload</th><td id="upload">–</td></tr>
+    <tr><th>Latency</th><td id="latency">–</td></tr>
+    <tr><th>Jitter</th><td id="jitter">–</td></tr>
+    <tr><th>Loaded latency</th><td id="loaded">–</td></tr>
+    <tr><th>Duration</th><td id="duration">–</td></tr>
+  </table>
+  <div id="log"></div>
+  <script type="module">
+    import SpeedTest from "./speedtest.js";
+
+    const params = new URLSearchParams(location.search);
+    const $ = (id) => document.getElementById(id);
+    const log = (msg) => { $("log").textContent += `${(performance.now() / 1000).toFixed(2)}s ${msg}\n`; };
+    const mbps = (bps) => (bps ? `${(bps / 1e6).toFixed(1)} Mbit/s` : "–");
+    const ms = (v) => (v !== undefined ? `${v.toFixed(2)} ms` : "–");
+
+    const quick = [
+      { type: "latency", numPackets: 5 },
+      { type: "download", bytes: 1e5, count: 3, bypassMinDuration: true },
+      { type: "upload", bytes: 1e5, count: 3, bypassMinDuration: true },
+      { type: "download", bytes: 1e7, count: 2, bypassMinDuration: true },
+      { type: "upload", bytes: 1e7, count: 2, bypassMinDuration: true },
+    ];
+
+    function start() {
+      $("start").disabled = true;
+      $("status").textContent = "running";
+      const started = performance.now();
+      const test = new SpeedTest({
+        autoStart: false,
+        downloadApiUrl: "/__down",
+        uploadApiUrl: "/__up",
+        logAimApiUrl: "/__results",
+        ...(params.has("quick") ? { measurements: quick } : {}),
+      });
+      const render = () => {
+        const s = test.results.getSummary();
+        $("download").textContent = mbps(s.download);
+        $("upload").textContent = mbps(s.upload);
+        $("latency").textContent = ms(s.latency);
+        $("jitter").textContent = ms(s.jitter);
+        $("loaded").textContent = `down ${ms(s.downLoadedLatency)}, up ${ms(s.upLoadedLatency)}`;
+        $("duration").textContent = `${((performance.now() - started) / 1000).toFixed(1)} s`;
+      };
+      test.onResultsChange = ({ type }) => { log(`${type} updated`); render(); };
+      test.onError = (e) => { log(`ERROR: ${e}`); $("status").textContent = "error (see log)"; };
+      test.onFinish = () => {
+        render();
+        $("status").textContent = $("status").textContent.startsWith("error") ? "finished with errors" : "finished";
+        document.title = `done: ${$("download").textContent} down, ${$("upload").textContent} up`;
+        $("start").disabled = false;
+        window.speedtestResults = test.results.getSummary(); // for automation
+      };
+      test.play();
+    }
+    $("start").onclick = start;
+    if (params.has("autostart")) start();
+  </script>
+</body>
+</html>

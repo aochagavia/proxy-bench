@@ -1,0 +1,8 @@
+{
+  "name": "proxy-bench-node-speedtest",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "undici": "^7.0.0"
+  }
+}

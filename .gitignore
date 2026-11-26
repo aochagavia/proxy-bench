@@ -1,0 +1,8 @@
+/build/
+/third_party/
+/logs/
+/certs/
+/tests/node-speedtest/node_modules/
+/tests/node-speedtest/package-lock.json
+/www/speedtest.js
+/www/speedtest.LICENSE
