@@ -3,7 +3,7 @@ H2O_BUILD := third_party/h2o-build
 H2O_LIB   := $(H2O_BUILD)/libh2o-evloop.a
 H2O_REPO  := https://github.com/h2o/h2o.git
 H2O_COMMIT := d3e43fcf00c3e6b17826b95d2d362d646185918a
-H2O_PATCHES := $(wildcard patches/h2o-*.patch)
+H2O_PATCHES := $(sort $(wildcard patches/h2o-*.patch))
 
 BUILD := build
 CC    ?= cc
@@ -32,7 +32,7 @@ $(H2O_SRC)/CMakeLists.txt:
 
 # local fixes to h2o (see patches/); applied once, tracked by a stamp file
 $(H2O_SRC)/.patched: $(H2O_SRC)/CMakeLists.txt $(H2O_PATCHES)
-	git -C $(H2O_SRC) checkout -q -- lib
+	git -C $(H2O_SRC) checkout -q -- .
 	for p in $(H2O_PATCHES); do git -C $(H2O_SRC) apply $(CURDIR)/$$p || exit 1; done
 	touch $@
 

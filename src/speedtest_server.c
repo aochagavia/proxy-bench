@@ -328,7 +328,9 @@ int main(int argc, char **argv)
     h2o_context_init(&ctx, h2o_evloop_create(), &config);
     bench_start_listeners(&ctx, &config, &opts);
 
-    while (h2o_evloop_run(ctx.loop, INT32_MAX) == 0)
-        ;
+    /* h2o_evloop_run returns non-zero when interrupted (e.g. EINTR from a debugger, profiler or SIGSTOP/SIGCONT); keep going,
+     * like h2o's standalone server does. Termination is handled by the signal handlers in bench_setup_signals. */
+    for (;;)
+        h2o_evloop_run(ctx.loop, INT32_MAX);
     return 0;
 }

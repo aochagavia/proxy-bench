@@ -1,0 +1,64 @@
+diff -ru a/include/h2o/http3_server.h b/include/h2o/http3_server.h
+--- a/include/h2o/http3_server.h	2026-11-26 10:58:31.717157090 -0300
++++ b/include/h2o/http3_server.h	2026-11-26 10:58:31.721157092 -0300
+@@ -64,6 +64,11 @@
+  * for other purposes than serving HTTP response (e.g., that created by http3client).
+  */
+ h2o_conn_t *h2o_http3_get_connection(quicly_conn_t *quic);
++/**
++ * Given an HTTP/3 server connection, returns 1 if the peer can receive HTTP Datagrams (it sent SETTINGS_H3_DATAGRAM and the QUIC
++ * connection supports DATAGRAM frames), 0 if not, or -1 if the peer's SETTINGS have not been received yet.
++ */
++int h2o_http3_server_peer_supports_datagrams(h2o_conn_t *conn);
+ 
+ #ifdef __cplusplus
+ }
+diff -ru a/lib/handler/connect.c b/lib/handler/connect.c
+--- a/lib/handler/connect.c	2026-11-26 10:58:31.728332803 -0300
++++ b/lib/handler/connect.c	2026-11-26 10:58:31.689936362 -0300
+@@ -836,6 +836,13 @@
+     if (is_end_stream)
+         self->write_closed = 1;
+ 
++    /* proxy-bench: UDP payloads are only accepted as HTTP Datagrams; capsules on the request stream are refused (resetting the
++     * stream), so that a benchmark never silently runs over the capsule fallback */
++    if (chunk.len != 0 && !self->udp.is_draft03) {
++        h2o_req_log_error(self->src_req, "lib/handler/connect.c", "refusing DATAGRAM capsules (only HTTP Datagrams are supported)");
++        return 1;
++    }
++
+     return udp_do_write_stream(self, chunk) == 0 ? 0 : 1;
+ }
+ 
+@@ -888,6 +895,12 @@
+         self->src_req->forward_datagram.read_(self->src_req, &payload, 1);
+         if (++num_reads < UDP_MAX_READS_PER_EVENT && self->sock != NULL)
+             goto Reread;
++    } else if (!self->udp.is_draft03) {
++        /* proxy-bench: the peer cannot receive HTTP Datagrams (normally refused before the tunnel is established; this happens
++         * only if the request arrived before the peer's SETTINGS); capsules are not supported, so tear down the tunnel */
++        h2o_req_log_error(self->src_req, "lib/handler/connect.c",
++                          "closing tunnel: peer does not support HTTP Datagrams and capsules are not supported");
++        close_readwrite(self);
+     } else {
+         h2o_socket_read_stop(self->sock);
+         h2o_timer_unlink(&self->timeout);
+diff -ru a/lib/http3/server.c b/lib/http3/server.c
+--- a/lib/http3/server.c	2026-11-26 10:58:31.702157080 -0300
++++ b/lib/http3/server.c	2026-11-26 10:58:31.706599129 -0300
+@@ -2484,6 +2484,15 @@
+                "for header protection, QUIC ciphers MUST provide CTR mode");
+ }
+ 
++int h2o_http3_server_peer_supports_datagrams(h2o_conn_t *_conn)
++{
++    struct st_h2o_http3_server_conn_t *conn = (void *)_conn;
++    if (!h2o_http3_has_received_settings(&conn->h3))
++        return -1;
++    return conn->h3.peer_settings.h3_datagram &&
++           quicly_get_remote_transport_parameters(conn->h3.super.quic)->max_datagram_frame_size != 0;
++}
++
+ h2o_conn_t *h2o_http3_get_connection(quicly_conn_t *quic)
+ {
+     struct st_h2o_http3_server_conn_t *conn = H2O_STRUCT_FROM_MEMBER(struct st_h2o_http3_server_conn_t, h3, *quicly_get_data(quic));

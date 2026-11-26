@@ -2,9 +2,9 @@
  * connect-proxy: a libh2o-based HTTPS forward proxy that only supports tunnels:
  *
  *   - HTTP CONNECT (RFC 9110) over HTTP/1.1, HTTP/2 and HTTP/3, for TCP
- *   - CONNECT-UDP (RFC 9298, path /.well-known/masque/udp/{host}/{port}/) over HTTP/1.1 (Upgrade), HTTP/2 and HTTP/3 (extended
- *     CONNECT); over HTTP/3, UDP payloads are carried in HTTP Datagrams (RFC 9297) when both peers negotiated them, otherwise in
- *     DATAGRAM capsules on the request stream
+ *   - CONNECT-UDP (RFC 9298, path /.well-known/masque/udp/{host}/{port}/) over HTTP/3, with UDP payloads carried in HTTP
+ *     Datagrams (RFC 9297). The capsule fallback (DATAGRAM capsules on the request stream, the only option over HTTP/1.1 and
+ *     HTTP/2) is deliberately not supported: such requests are refused with 400
  *
  * Destinations are restricted by an allowlist (h2o's CONNECT ACL, matched against resolved addresses). The moment a tunnel is
  * established, a log line is printed with the HTTP version, the tunnel type and (for UDP) whether HTTP Datagrams or capsules are
@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "h2o.h"
+#include "h2o/http3_server.h"
 #include "common.h"
 
 #define MAX_ACL_ENTRIES 64
@@ -32,7 +33,7 @@ struct tunnel_ostream_t {
     h2o_req_t *req;
     enum tunnel_type type;
     int established;
-    const char *udp_mode; /* "datagrams" or "capsules" */
+    const char *udp_mode; /* "datagrams", or "undecided" if the peer's SETTINGS are pending (h2o decides once they arrive) */
     char *desc;           /* description of the tunnel, built at establishment (the connection may be gone at close) */
     struct timeval established_at;
     /* HTTP Datagram counters (HTTP/3 CONNECT-UDP only); capsule bytes show up in the access log as req_body / resp_body */
@@ -53,11 +54,21 @@ static struct tunnel_ostream_t *find_tunnel_ostream(h2o_req_t *req)
     return NULL;
 }
 
+static void count_datagram_read(h2o_req_t *req, h2o_iovec_t *datagrams, size_t num_datagrams);
+
 /* client -> proxy HTTP Datagrams (called by the HTTP/3 layer; forwards to the CONNECT handler) */
 static void count_datagram_write(h2o_req_t *req, h2o_iovec_t *datagrams, size_t num_datagrams)
 {
     struct tunnel_ostream_t *self = find_tunnel_ostream(req);
     assert(self != NULL);
+    /* If the mode was undecided at establishment (the request arrived before the peer's SETTINGS), h2o has decided by now: it only
+     * delivers datagrams once the response has been sent, which in that case happens after the SETTINGS arrived. */
+    if (self->orig_datagram_read == NULL && req->forward_datagram.read_ != NULL) {
+        self->udp_mode = "datagrams";
+        self->orig_datagram_read = req->forward_datagram.read_;
+        req->forward_datagram.read_ = count_datagram_read;
+        bench_log("tunnel-udp-payload %s udp_payload=datagrams (decided after the peer's SETTINGS arrived)", self->desc);
+    }
     self->datagrams_in.packets += num_datagrams;
     for (size_t i = 0; i != num_datagrams; ++i)
         self->datagrams_in.bytes += datagrams[i].len;
@@ -147,7 +158,9 @@ static void tunnel_do_send(h2o_ostream_t *_self, h2o_req_t *req, h2o_sendvec_t *
             self->orig_datagram_read = req->forward_datagram.read_;
             req->forward_datagram.read_ = count_datagram_read;
         } else {
-            self->udp_mode = "capsules";
+            /* only when the request arrived before the peer's SETTINGS; if those turn out not to enable HTTP Datagrams, h2o closes
+             * the tunnel (capsules are not supported) */
+            self->udp_mode = "undecided";
         }
     }
     if (in_progress)
@@ -191,6 +204,26 @@ static int on_req_observe(h2o_handler_t *_self, h2o_req_t *req)
     /* the request may be re-dispatched (e.g., to another pathconf); attach only once */
     if (find_tunnel_ostream(req) != NULL)
         return -1;
+
+    /* UDP payloads are only forwarded as HTTP Datagrams (RFC 9297); the capsule fallback is not supported, so that benchmarks
+     * never silently run over it. Over HTTP/1.1 and HTTP/2 there are only capsules; over HTTP/3 the peer must have enabled
+     * datagrams. If the peer's SETTINGS have not arrived yet, the request is let through, and h2o tears the tunnel down should it
+     * turn out that datagrams cannot be used (see patches/h2o-03-connect-udp-datagrams-only.patch). */
+    if (type == TUNNEL_UDP) {
+        const char *reason = NULL;
+        if (req->version < 0x300) {
+            reason = "CONNECT-UDP requires HTTP/3 (HTTP Datagrams); capsules are not supported";
+        } else if (h2o_http3_server_peer_supports_datagrams(req->conn) == 0) {
+            reason = "the client did not enable HTTP Datagrams (SETTINGS_H3_DATAGRAM); capsules are not supported";
+        }
+        if (reason != NULL) {
+            char desc[1024];
+            describe_request(req, type, desc, sizeof(desc));
+            bench_log("tunnel-refused %s reason=\"%s\"", desc, reason);
+            h2o_send_error_generic(req, 400, "Bad Request", reason, H2O_SEND_ERROR_KEEP_HEADERS);
+            return 0;
+        }
+    }
 
     struct tunnel_ostream_t *self =
         (void *)h2o_add_ostream(req, H2O_ALIGNOF(struct tunnel_ostream_t), sizeof(struct tunnel_ostream_t), &req->_ostr_top);
@@ -310,7 +343,9 @@ int main(int argc, char **argv)
     h2o_context_init(&ctx, h2o_evloop_create(), &config);
     bench_start_listeners(&ctx, &config, &opts);
 
-    while (h2o_evloop_run(ctx.loop, INT32_MAX) == 0)
-        ;
+    /* h2o_evloop_run returns non-zero when interrupted (e.g. EINTR from a debugger, profiler or SIGSTOP/SIGCONT); keep going,
+     * like h2o's standalone server does. Termination is handled by the signal handlers in bench_setup_signals. */
+    for (;;)
+        h2o_evloop_run(ctx.loop, INT32_MAX);
     return 0;
 }

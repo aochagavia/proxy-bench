@@ -1,0 +1,136 @@
+--- a/deps/quicly/include/quicly.h
++++ b/deps/quicly/include/quicly.h
+@@ -1585,6 +1585,10 @@
+  */
+ void quicly_send_datagram_frames(quicly_conn_t *conn, ptls_iovec_t *datagrams, size_t num_datagrams);
+ /**
++ * Returns the number of DATAGRAM frame payloads queued by `quicly_send_datagram_frames` that have not been sent yet.
++ */
++size_t quicly_num_pending_datagram_frames(quicly_conn_t *conn);
++/**
+  * Sets CC to the specified type. Returns a boolean indicating if the operation was successful.
+  */
+ int quicly_set_cc(quicly_conn_t *conn, quicly_cc_type_t *cc);
+--- a/deps/quicly/lib/quicly.c
++++ b/deps/quicly/lib/quicly.c
+@@ -739,6 +739,20 @@
+     conn->egress.datagram_frame_payloads.count = 0;
+ }
+ 
++/* removes the first `n` payloads (those that have been emitted), keeping the rest for the next call to `quicly_send` */
++static void shift_datagram_frame_payloads(quicly_conn_t *conn, size_t n)
++{
++    ptls_iovec_t *payloads = conn->egress.datagram_frame_payloads.payloads;
++    size_t count = conn->egress.datagram_frame_payloads.count;
++    assert(n <= count);
++    for (size_t i = 0; i != n; ++i)
++        free(payloads[i].base);
++    memmove(payloads, payloads + n, (count - n) * sizeof(*payloads));
++    for (size_t i = count - n; i != count; ++i)
++        payloads[i] = ptls_iovec_init(NULL, 0);
++    conn->egress.datagram_frame_payloads.count = count - n;
++}
++
+ /**
+  * changes the raw bytes being referred to by `packet` to `octets`
+  */
+@@ -5825,13 +5839,17 @@
+              * * Not limited by CC, nor the bytes counted by CC.
+              * * When given payload is too large and does not fit into a QUIC packet, a packet containing only PADDING frames is
+              *   sent. This is because we do not have a way to retract the generation of a QUIC packet.
+-             * * Does not notify the application that the frame was dropped internally. */
++             * * Does not notify the application that the frame was dropped internally.
++             * * proxy-bench: payloads that do not fit into the datagrams the caller provided are kept for the next call (instead
++             *   of being discarded when `quicly_send` returns). */
+             if (should_send_datagram_frame(conn)) {
+                 for (size_t i = 0; i != conn->egress.datagram_frame_payloads.count; ++i) {
+                     ptls_iovec_t *payload = conn->egress.datagram_frame_payloads.payloads + i;
+                     size_t required_space = quicly_datagram_frame_capacity(*payload);
+-                    if ((ret = do_allocate_frame(conn, s, required_space, ALLOCATE_FRAME_TYPE_ACK_ELICITING_NO_CC)) != 0)
++                    if ((ret = do_allocate_frame(conn, s, required_space, ALLOCATE_FRAME_TYPE_ACK_ELICITING_NO_CC)) != 0) {
++                        shift_datagram_frame_payloads(conn, i);
+                         goto Exit;
++                    }
+                     if (s->dst_end - s->dst >= required_space) {
+                         s->dst = quicly_encode_datagram_frame(s->dst, *payload);
+                         ++conn->super.stats.num_frames_sent.datagram;
+@@ -5844,6 +5862,7 @@
+                         *s->dst++ = QUICLY_FRAME_TYPE_PADDING;
+                     }
+                 }
++                clear_datagram_frame_payloads(conn);
+             }
+             if (!ack_only) {
+                 /* PTO or loss detection timeout, always send PING. This is the easiest thing to do in terms of timer control. */
+@@ -6007,6 +6026,11 @@
+     }
+ }
+ 
++size_t quicly_num_pending_datagram_frames(quicly_conn_t *conn)
++{
++    return conn->egress.datagram_frame_payloads.count;
++}
++
+ int quicly_set_cc(quicly_conn_t *conn, quicly_cc_type_t *cc)
+ {
+     return cc->cc_switch(&conn->egress.cc);
+@@ -6149,8 +6173,7 @@
+     assert_consistency(conn, s.path_index == 0);
+ 
+ Exit:
+-    if (s.path_index == 0)
+-        clear_datagram_frame_payloads(conn);
++    /* proxy-bench: DATAGRAM payloads not sent are kept for the next call (do_send removes those that have been sent) */
+     if (s.recalc_send_probe_at)
+         recalc_send_probe_at(conn);
+     if (s.num_datagrams != 0) {
+--- a/lib/http3/common.c
++++ b/lib/http3/common.c
+@@ -1383,25 +1383,32 @@
+ {
+     quicly_address_t dest, src;
+     struct iovec datagrams[10];
+-    size_t num_datagrams = PTLS_ELEMENTSOF(datagrams);
+     uint8_t datagram_buf[1500 * PTLS_ELEMENTSOF(datagrams)];
+ 
+-    quicly_error_t ret = quicly_send(conn->quic, &dest, &src, datagrams, &num_datagrams, datagram_buf, sizeof(datagram_buf));
+-    switch (ret) {
+-    case 0:
+-        if (num_datagrams != 0 &&
+-            !h2o_quic_send_datagrams(conn->ctx, &dest, &src, datagrams, num_datagrams, quicly_send_get_ecn_bits(conn->quic))) {
+-            /* FIXME close the connection immediately */
++    /* proxy-bench: quicly_send emits at most PTLS_ELEMENTSOF(datagrams) packets per call; while DATAGRAM frames (e.g. forwarded
++     * CONNECT-UDP payloads) remain queued after a full batch, send another batch right away (bounded), rather than letting them
++     * pile up in quicly's fixed-size queue, beyond which they are dropped. Stream data is unaffected (one batch per call). */
++    for (size_t round = 0; round != 8; ++round) {
++        size_t num_datagrams = PTLS_ELEMENTSOF(datagrams);
++        quicly_error_t ret = quicly_send(conn->quic, &dest, &src, datagrams, &num_datagrams, datagram_buf, sizeof(datagram_buf));
++        switch (ret) {
++        case 0:
++            if (num_datagrams != 0 &&
++                !h2o_quic_send_datagrams(conn->ctx, &dest, &src, datagrams, num_datagrams, quicly_send_get_ecn_bits(conn->quic))) {
++                /* FIXME close the connection immediately */
++                num_datagrams = 0; /* stop sending more batches */
++            }
+             break;
++        default:
++            fprintf(stderr, "%s: `quicly_send()` returned ret:%" PRId64 "\n", __func__, ret);
++            /* fall through */
++        case QUICLY_ERROR_STATE_EXHAUSTION:
++        case QUICLY_ERROR_FREE_CONNECTION:
++            conn->callbacks->destroy_connection(conn);
++            return 0;
+         }
+-        break;
+-    default:
+-        fprintf(stderr, "%s: `quicly_send()` returned ret:%" PRId64 "\n", __func__, ret);
+-        /* fall through */
+-    case QUICLY_ERROR_STATE_EXHAUSTION:
+-    case QUICLY_ERROR_FREE_CONNECTION:
+-        conn->callbacks->destroy_connection(conn);
+-        return 0;
++        if (num_datagrams != PTLS_ELEMENTSOF(datagrams) || quicly_num_pending_datagram_frames(conn->quic) == 0)
++            break;
+     }
+ 
+     h2o_quic_schedule_timer(conn);

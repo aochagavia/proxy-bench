@@ -16,6 +16,7 @@ run() {
     if "$@"; then results+=("PASS  $name"); else results+=("FAIL  $name"); fi
 }
 expect_fail() { ! "$@"; }
+expect_status() { local want="$1"; shift; local got; got="$("$@")"; echo "status $got (expected $want)"; [ "$got" = "$want" ]; }
 
 # --- no proxy
 run "curl HTTP/1.1, no proxy" tests/curl-speedtest.sh --http1.1 $quick
@@ -42,7 +43,12 @@ fi
 
 # --- CONNECT-UDP
 run "Go HTTP/3 via CONNECT-UDP over HTTP/3, HTTP Datagrams" build/h3client -proxy "$proxy" $quick
-run "Go HTTP/3 via CONNECT-UDP over HTTP/3, capsules" build/h3client -proxy "$proxy" -capsules $quick
+run "CONNECT-UDP over HTTP/3 without HTTP Datagrams (capsules) is refused" \
+    expect_fail build/h3client -proxy "$proxy" -capsules -get 0
+run "CONNECT-UDP over HTTP/1.1 (capsules only) is refused" \
+    expect_status 400 curl -sS -o /dev/null -w '%{http_code}' --http1.1 --cacert certs/connect-proxy.crt \
+    -H 'Connection: Upgrade' -H 'Upgrade: connect-udp' -H 'Capsule-Protocol: ?1' \
+    "$proxy/.well-known/masque/udp/127.0.0.1/8443/"
 
 # --- allowlist
 run "CONNECT to a destination that is not allowlisted is refused" \

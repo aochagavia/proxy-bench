@@ -1,0 +1,64 @@
+diff -ru a/deps/quicly/lib/quicly.c b/deps/quicly/lib/quicly.c
+--- a/deps/quicly/lib/quicly.c	2026-11-26 10:50:44.909845460 -0300
++++ b/deps/quicly/lib/quicly.c	2026-11-26 10:50:44.913845464 -0300
+@@ -449,7 +449,7 @@
+          * payload of DATAGRAM frames to be sent
+          */
+         struct {
+-            ptls_iovec_t payloads[10];
++            ptls_iovec_t payloads[64];
+             size_t count;
+         } datagram_frame_payloads;
+         /**
+diff -ru a/lib/handler/connect.c b/lib/handler/connect.c
+--- a/lib/handler/connect.c	2026-11-26 10:50:44.898446636 -0300
++++ b/lib/handler/connect.c	2026-11-26 10:50:44.903509170 -0300
+@@ -47,6 +47,9 @@
+ };
+ 
+ #define MAX_ADDRESSES_PER_FAMILY 4
++/* maximum number of UDP packets read from the origin per socket event, when forwarding as HTTP Datagrams; must not exceed the size
++ * of quicly's DATAGRAM frame queue (see `datagram_frame_payloads` in quicly), as excess payloads are dropped silently */
++#define UDP_MAX_READS_PER_EVENT 16
+ #define UDP_CHUNK_OVERHEAD 10 /* sufficient space to hold DATAGRAM capsule header (RFC 9297) and context ID of zero (RFC 9298) */
+ 
+ struct st_server_address_t {
+@@ -857,6 +860,13 @@
+         return;
+     }
+ 
++    /* When forwarding as HTTP Datagrams, drain up to UDP_MAX_READS_PER_EVENT packets per event instead of one. Each forwarded
++     * payload is copied by the HTTP/3 layer, so the ingress buffer can be reused, and the packets queued in one go are sent
++     * together (with GSO) once the event has been handled. Reading one packet per event costs an event loop iteration per packet,
++     * which caps forwarding throughput and makes the socket buffer overflow when the origin sends bursts. */
++    size_t num_reads = 0;
++Reread:
++    payload = h2o_iovec_init(self->udp.ingress.buf + UDP_CHUNK_OVERHEAD, sizeof(self->udp.ingress.buf) - UDP_CHUNK_OVERHEAD);
+     { /* read UDP packet, or return */
+         ssize_t rret;
+         while ((rret = recv(h2o_socket_get_fd(self->sock), payload.base, payload.len, 0)) == -1 && errno == EINTR)
+@@ -876,6 +886,8 @@
+     /* forward UDP datagram as is; note that it might be zero-sized */
+     if (self->src_req->forward_datagram.read_ != NULL) {
+         self->src_req->forward_datagram.read_(self->src_req, &payload, 1);
++        if (++num_reads < UDP_MAX_READS_PER_EVENT && self->sock != NULL)
++            goto Reread;
+     } else {
+         h2o_socket_read_stop(self->sock);
+         h2o_timer_unlink(&self->timeout);
+@@ -913,6 +925,15 @@
+         return 0;
+     }
+ 
++    /* Enlarge the socket buffers: the default (net.core.rmem_default, typically ~208KB, i.e. fewer than 100 packets) overflows when
++     * the origin sends bursts (e.g., using GSO), and drops are seen by the end-to-end connection as packet loss. The kernel caps
++     * the values at net.core.{r,w}mem_max. */
++    {
++        int bufsz = 4 * 1024 * 1024;
++        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bufsz, sizeof(bufsz));
++        setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bufsz, sizeof(bufsz));
++    }
++
+     stop_eyeballs(self);
+     self->timeout.cb = on_io_timeout;
+     reset_io_timeout(self);
