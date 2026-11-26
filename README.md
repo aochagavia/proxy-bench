@@ -1,5 +1,7 @@
 # proxy-bench
 
+_Important: this is mostly vibe-coded for my own use. You have been warned._
+
 A speed test server and a MASQUE-style forward proxy for benchmarking Firefox's built-in VPN. Both are built on
 [h2o](https://github.com/h2o/h2o) (as `libh2o`) and speak HTTPS only, each with its own self-signed certificate.
 
@@ -144,3 +146,12 @@ no errors, and curl multiplexing the same pattern over HTTP/2 works.
 - The Go client's `-capsules` and `-raw-datagrams` modes use quic-go's HTTP/3 layer directly instead of masque-go.
   `-capsules` exercises the refusal. `-raw-datagrams` sends the CONNECT-UDP request in a way that sometimes beats the client's
   SETTINGS (about 4% of runs here), which exercises the `undecided` path.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT License ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
