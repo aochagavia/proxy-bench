@@ -59,7 +59,9 @@ The persistent profile lives at `./profile/` (gitignored) and is reused across r
 
 `--repeat N` runs the matrix N times back to back, so each config gets N results and the configs interleave (a slow drift in the machine hits all of them alike). `--results-dir` keeps one build's runs apart from another's.
 
-Use `--firefox PATH` to run a local build instead of a downloaded one (e.g. `--firefox ../../firefox/obj-x86_64-pc-linux-gnu/dist/bin/firefox`), and `--profile-dir DIR` to use a profile other than `./profile`.
+Use `--firefox PATH` to run a local build instead of a downloaded one (e.g. `--firefox ../../firefox/obj-release/dist/bin/firefox`), and `--profile-dir DIR` to use a profile other than `./profile`.
+
+When benchmarking local builds, ensure they have been built with `MOZCONFIG=mozconfig.release` (otherwise some optimizations are disabled in Rust code, which has a massive impact on HTTP/3 performance). These builds end up in `obj-release/`.
 
 Output JSON files land in `results/`, named `<tag>-<utc-timestamp>.json`. The tag records, in order: the `--matrix` config label (only in matrix runs); `debug` (only with `--debug`); on `--vpn` runs `proxy-<v>` for the transport to the proxy (`h3` = QUIC with connect-udp negotiated to the proxy, `h2` = TCP CONNECT); and `origin-<v>` for the HTTP version negotiated with the origin, which reflects the destination tunnel method (`h2` = CONNECT, `h3` = connect-udp end to end).
 
@@ -86,7 +88,7 @@ It also checks that both sides took the same connection path for each config. It
 `probe.py` looks at latency under load in more detail than the speed test does. It runs one large transfer at a time against the self-hosted server (start it as above), with a zero-byte ping every ~20 ms alongside, and records each ping's send time and time to first byte. That shows *how* latency behaves during a transfer: every ping a little slower (a standing queue), or one ping that waits for the whole transfer (head-of-line blocking). A run takes ~20 s.
 
 ```
-uv run probe.py 5 --firefox ../../firefox/obj-x86_64-pc-linux-gnu/dist/bin/firefox --profile-dir profile-local
+uv run probe.py 5 --firefox ../../firefox/obj-release/dist/bin/firefox --profile-dir profile-local
 uv run probe.py 5 --mode upload --bytes 50000000      # uploads instead of downloads
 uv run probe.py 2 --ping-priority high                # pings with fetch(..., {priority: 'high'})
 uv run probe.py 5 --env MOZ_LOG=timestamp,nsHttp:5 --env MOZ_LOG_FILE=/tmp/fx.log
