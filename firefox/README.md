@@ -12,8 +12,27 @@ The report puts five connection paths side by side: direct HTTP/2, direct HTTP/3
 - [uv](https://docs.astral.sh/uv/)
 - Python 3.11+
 - the server and proxy built and running (see below)
+- an optimized Firefox build (see below), or a try build's URL for `--try-build`
 
-Firefox Nightly and geckodriver are downloaded on first run into `.cache/`. All commands below run from this directory (`firefox/`).
+geckodriver is downloaded on first run into `.cache/`. All commands below run from this directory (`firefox/`).
+
+## Firefox build
+
+By default fireflare runs the Firefox built in a mozilla-central checkout next to this repo, at
+`../../firefox/obj-release/dist/bin/firefox`. Build it with [`mozconfig.release`](mozconfig.release), which configures it like
+a CI `build-linux64/opt` job, in its own `obj-release/` objdir:
+
+```
+cd ../../firefox && MOZCONFIG=../proxy-bench/firefox/mozconfig.release ./mach build
+```
+
+The config matters: a default local build has Rust developer options on (no LTO, many codegen units), which has a massive
+impact on HTTP/3 performance. `mozconfig.release` also sources the checkout's own `mozconfig`, if there is one (e.g. for
+sccache). A plain mozilla-central checkout is enough to run all configs.
+
+Alternatives: `--firefox PATH` runs any other binary, and `--try-build URL` downloads (into `.cache/`, once per URL) and runs
+the build at URL. For a try push, that's the Linux x86_64 opt build job's `public/build/target.tar.xz` artifact:
+`https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/<task-id>/runs/0/artifacts/public/build/target.tar.xz`.
 
 ## IP protection without signing in
 
@@ -45,7 +64,8 @@ the proxy on; runs without `--vpn` turn it off.
    uv run main.py                # direct (HTTP/2)
    uv run main.py --h3           # direct HTTP/3
    uv run main.py --vpn          # through IP protection (CONNECT tunnel)
-   uv run main.py --vpn --h3 --custom-firefox   # end-to-end HTTP/3 over MASQUE (try build)
+   uv run main.py --vpn --h3     # end-to-end HTTP/3 over MASQUE
+   uv run main.py --matrix --try-build URL   # the matrix on a try build instead of the local one
    uv run main.py --matrix       # all five comparison paths, one result JSON each
    uv run main.py --matrix --repeat 5 --results-dir results/foo   # the matrix 5 times, for compare.py
    uv run main.py --matrix --profile   # also capture a Firefox Profiler "Networking" profile per run
@@ -55,9 +75,7 @@ the proxy on; runs without `--vpn` turn it off.
 
 `--repeat N` runs the matrix N times back to back, so each config gets N results and the configs interleave (a slow drift in the machine hits all of them alike). Each invocation saves into a fresh `results/<utc-timestamp>/` directory; `--results-dir` picks the directory instead (e.g. to give a build's runs a memorable name). `results/` isn't checked in.
 
-Use `--firefox PATH` to run a local build instead of a downloaded one (e.g. `--firefox ../../firefox/obj-release/dist/bin/firefox`), and `--profile-dir DIR` to use a profile other than `./profile`.
-
-When benchmarking local builds, ensure they have been built with `MOZCONFIG=mozconfig.release` (otherwise some optimizations are disabled in Rust code, which has a massive impact on HTTP/3 performance). These builds end up in `obj-release/`.
+Use `--firefox PATH` or `--try-build URL` to run another build (see [Firefox build](#firefox-build)), and `--profile-dir DIR` to use a profile other than `./profile`.
 
 Output JSON files land in `results/<utc-timestamp>/` (or `--results-dir`), named `<tag>-<utc-timestamp>.json`. The tag records, in order: the `--matrix` config label (only in matrix runs); `debug` (only with `--debug`); on `--vpn` runs `proxy-<v>` for the transport to the proxy (`h3` = QUIC with connect-udp negotiated to the proxy, `h2` = TCP CONNECT); and `origin-<v>` for the HTTP version negotiated with the origin, which reflects the destination tunnel method (`h2` = CONNECT, `h3` = connect-udp end to end).
 
@@ -84,21 +102,22 @@ It also checks that both sides took the same connection path for each config. It
 `probe.py` looks at latency under load in more detail than the speed test does. It runs one large transfer at a time against the self-hosted server (start it as above), with a zero-byte ping every ~20 ms alongside, and records each ping's send time and time to first byte. That shows *how* latency behaves during a transfer: every ping a little slower (a standing queue), or one ping that waits for the whole transfer (head-of-line blocking). A run takes ~20 s.
 
 ```
-uv run probe.py 5 --firefox ../../firefox/obj-release/dist/bin/firefox --profile-dir profile-local
+uv run probe.py 5 --profile-dir profile-local
 uv run probe.py 5 --mode upload --bytes 50000000      # uploads instead of downloads
 uv run probe.py 2 --ping-priority high                # pings with fetch(..., {priority: 'high'})
 uv run probe.py 5 --env MOZ_LOG=timestamp,nsHttp:5 --env MOZ_LOG_FILE=/tmp/fx.log
 uv run probe.py 5 --pref network.http.http3.enable_qlog=true --env TMPDIR=/tmp/qlog
 ```
 
-The argument is a `--matrix` configuration, by number or label (`5` or `5-proxy-h3masque`). It takes the same `--firefox`, `--profile-dir`, `--headless`, `--server`, `--proxy` and `--page-port` options as `main.py`, plus `--pref` and `--env` for Firefox prefs and environment variables (e.g. logging, or switches in a local build). It prints a per-round summary (throughput, ping percentiles, the first pings and the slow ones, each as `sent at +ms: ttfb ms`), and saves the full result to `results/probe-<utc-timestamp>/` (or `--results-dir`). With `enable_qlog`, Firefox writes qlog files for each QUIC connection under `$TMPDIR/qlog_<pid>/`.
+The argument is a `--matrix` configuration, by number or label (`5` or `5-proxy-h3masque`). It takes the same `--firefox`, `--try-build URL`, `--profile-dir`, `--headless`, `--server`, `--proxy` and `--page-port` options as `main.py`, plus `--pref` and `--env` for Firefox prefs and environment variables (e.g. logging, or switches in a local build). It prints a per-round summary (throughput, ping percentiles, the first pings and the slow ones, each as `sent at +ms: ttfb ms`), and saves the full result to `results/probe-<utc-timestamp>/` (or `--results-dir`). With `enable_qlog`, Firefox writes qlog files for each QUIC connection under `$TMPDIR/qlog_<pid>/`.
 
 ## Files
 
-- `main.py`: downloads Firefox and geckodriver, drives Firefox through WebDriver (IP protection, prefs, profiler), runs one configuration or the `--matrix`, and saves results.
+- `main.py`: finds (or downloads) Firefox, downloads geckodriver, drives Firefox through WebDriver (IP protection, prefs, profiler), runs one configuration or the `--matrix`, and saves results.
 - `probe.py`: the loaded-latency probe, built on `main.py`.
 - `facts.py`: names a run's connection path (transport to the proxy, tunnel, origin HTTP version). Shared by `main.py` and `report.py`.
 - `report.py`: renders a results directory (by default the latest `results/<utc-timestamp>/`) as `report.html` inside it.
 - `compare.py`: compares two result directories, config by config.
+- `mozconfig.release`: the mozconfig for the default local Firefox build.
 - `pages/`: the pages Firefox loads. `speedtest.html` runs the speed test, `probe.html` the probe. Both are served by the driver itself on `localhost4:8080`.
 - `results/`: run results, one directory per run. Not checked in.

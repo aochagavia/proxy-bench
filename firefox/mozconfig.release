@@ -1,0 +1,26 @@
+# Release-like build in its own objdir, configured like a try/autoland
+# `build-linux64/opt` job so benchmark numbers match CI builds. fireflare uses
+# the resulting binary by default.
+# Use from a mozilla-central checkout next to proxy-bench:
+#   MOZCONFIG=../proxy-bench/firefox/mozconfig.release ./mach build
+# (or copy this file into the checkout and use MOZCONFIG=mozconfig.release).
+# Binary: obj-release/dist/bin/firefox
+
+# Pick up the checkout's own mozconfig, if any (e.g. for sccache).
+if [ -f "$topsrcdir/mozconfig" ]; then
+  . "$topsrcdir/mozconfig"
+fi
+
+mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-release
+
+# Automation gets these through MOZ_AUTOMATION and build/mozconfig.rust; local
+# builds don't. --enable-release turns off DEVELOPER_OPTIONS, which gives Rust
+# codegen-units=1, Rust LTO (no -Clto=off), no incremental Rust, identical code
+# folding and --gc-sections. Builds are slower, especially incremental ones.
+ac_add_options --enable-release
+ac_add_options --enable-rust-simd
+
+# Not copied from CI, because they don't affect runtime performance or need
+# CI-only files: Nightly branding, MOZILLA_OFFICIAL (needs API key files),
+# ENABLE_CLANG_PLUGIN (static analysis only). The opt CI job doesn't use PGO or
+# cross-language LTO either; only shippable builds do.

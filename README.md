@@ -28,7 +28,9 @@ cd firefox && uv run main.py --matrix && uv run report.py   # the Firefox benchm
 ```
 
 The `SERVER_ARGS` and `PROXY_ARGS` are what the Firefox runs need (see [`firefox/README.md`](firefox/README.md)). The protocol
-tests pass with or without them. `--vpn` runs, which include most of the matrix, need a signed-in Firefox profile. That's a one-time setup, described in the Firefox README.
+tests pass with or without them. The Firefox benchmark runs an optimized Firefox built in a checkout next to
+this repo (`../firefox`), using [`firefox/mozconfig.release`](firefox/mozconfig.release), or a try build with
+`--try-build URL` (see the Firefox README). `--vpn` runs, which include most of the matrix, need a signed-in Firefox profile. That's a one-time setup, described in the Firefox README.
 
 ## License
 

@@ -136,8 +136,7 @@ def main() -> None:
            "pingPriority": args.ping_priority or ""}
     html = PROBE_HTML.replace("__CFG__", json.dumps(cfg)).encode()
     bench = fireflare.bench_from_args(args)
-    # Configs 4 and 5 need the custom build, as in --matrix.
-    firefox = fireflare.resolve_firefox(args.firefox, custom=True)
+    firefox = fireflare.resolve_firefox(args)
     geckodriver = fireflare.ensure_geckodriver()
     print(f"Using {fireflare.firefox_version(firefox)}")
 

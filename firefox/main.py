@@ -44,72 +44,12 @@ def utc_timestamp() -> str:
     return datetime.now(timezone.utc).strftime(TS_FORMAT)
 
 
-FIREFOX_NIGHTLY_URL = (
-    "https://download.mozilla.org/?product=firefox-nightly-latest-ssl"
-    "&os=linux64&lang=en-US"
-)
-# Build of the try push for IP-protection HTTP/3 experiments. Used by
-# `--custom-firefox`. Try push:
-# https://treeherder.mozilla.org/jobs?repo=try&revision=f8f5d6e9bc1135022c1a4045b27569d089e0d6f9
-#
-# Patch stack on top of mozilla-central, newest first:
-#   f6b3ab99ce  Bug 1978893, hold the refused connect-udp datagram instead of
-#               dropping it
-#   4d0dd73362  Bug 1978893, stop pacing the inner connect-udp connection
-#   37454fe621  Bug 1978893, tell the connect-udp profiler markers apart, and
-#               say why output stopped (session id + inner/outer/direct kind)
-#   b4aacbc8a3  Bug 1978893, resume the stalled connect-udp inner connection
-#               without the backstop timer (ResumeSend, not ForceSend)
-#   09fbe1d6c9  Bug 1978893, deliver inbound connect-udp datagrams in one
-#               batch per event drain
-#   af5f935e5d  Bug 1978893, vendor neqo from upstream now that the
-#               backpressure work landed there
-#   52f13814be  Widen connect-udp profiler instrumentation to the socket and
-#               drive layers
-#   180844e31b  Instrument the connect-udp datagram path with profiler markers
-#               (queue depth, stall/resume timing per datagram)
-#   6d5c9610c2  Proxy remote subresources of loopback-hosted pages via IP
-#               Protection
-#   a81c291851  Use MASQUE (connect-udp) for the outer connection to the VPN
-#               server
-#   6a04a5d2a5  Bug 2005211, skip Alt-Svc route validation for the h3 outer
-#               VPN connection, which is what carries HTTP/3 to the origin
-#   1365cea171  Bug 1978893, back-pressure the inner connect-udp connection
-#               instead of queuing datagrams without bound
-#   32a57510f1  Bug 1978893, vendor neqo with outbound QUIC datagram
-#               backpressure, adapt the neqo_glue FFI
-#
-# Changed since the previous pin (MeqgTf8TRtOSYzNfySmdUw, rev ae5955e6dae4):
-# f6b3ab99ce is new. The inner connection was losing exactly one datagram per
-# stall: SendWithAddress accepted a datagram and returned NS_OK with the queue
-# already full, so the inner connection looped once more, and the next datagram
-# hit the blocked path, was refused without being consumed, and got dropped by
-# the output loop. neqo had already counted it as sent, so every stall cost a
-# loss-recovery round and fed the congestion controller a loss that never
-# happened on the wire. It is now buffered and replayed on the next drain.
-# Note MasqueDatagramRefused therefore now means deferred and replayed, not
-# dropped: that marker's meaning changed relative to earlier profiles.
-#
-# Three stacked changes each plausibly move upload, and only the first has a
-# runtime switch: inner pacing off (network.http.http3.masque.inner_pacing
-# restores the old behavior when true, defaults to false), ResumeSend replacing
-# the 17 ms backstop timer, and the refused-datagram buffering above. The pref
-# A/B separates pacing from the other two, which cannot be isolated here.
-#
-# Also in the build: D304159 (Bug 2043768, "Honor http2/http3 prefs in Happy
-# Eyeballs v3"), and IPProtectionServerlist gates the synthesized
-# MASQUE-primary entry on network.http.http3.enable, so clearing that pref
-# leaves the plain CONNECT entry and forces an HTTP/2 CONNECT hop (matrix
-# config 3).
-#
-# All 28 jobs on the push are green, both builds included. The push builds
-# linux opt and debug only, no tests, so the known Alt-Svc xpcshell fallout of
-# 6a04a5d2a5 (test_bug1948203.js,
-# test_happy_eyeballs_altsvc_h3_only_claim.js) did not run here.
-FIREFOX_CUSTOM_URL = (
-    "https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/"
-    "Oy4_h0JiSl-g4U-jd64ulw/runs/0/artifacts/public/build/target.tar.xz"
-)
+# The default Firefox: an optimized local build in a mozilla-central checkout
+# next to this repo (../../firefox from here), built with the mozconfig.release
+# in this directory, which puts it in obj-release/. Without --enable-release,
+# Rust is built with developer options (no LTO, many codegen units), which
+# makes HTTP/3 much slower.
+LOCAL_FIREFOX = ROOT.parent.parent / "firefox" / "obj-release" / "dist" / "bin" / "firefox"
 GECKODRIVER_LATEST_API = (
     "https://api.github.com/repos/mozilla/geckodriver/releases/latest"
 )
@@ -198,20 +138,13 @@ def download(url: str, dest: Path) -> None:
         shutil.copyfileobj(resp, out)
 
 
-def ensure_firefox(url: str = FIREFOX_NIGHTLY_URL) -> Path:
-    """Download a Firefox build if not cached. Return path to the binary.
-
-    Default downloads the current Linux x86_64 Nightly. Pass a different URL
-    (e.g. a Taskcluster try-build artifact) to use a custom build; the cache
-    key is derived from the URL so swapping between builds doesn't redownload.
-    """
-    if url == FIREFOX_NIGHTLY_URL:
-        install_dir = CACHE / "firefox"
-        label = "Firefox Nightly"
-    else:
-        key = hashlib.sha1(url.encode()).hexdigest()[:12]
-        install_dir = CACHE / f"firefox-{key}"
-        label = f"Firefox build ({url})"
+def ensure_firefox(url: str) -> Path:
+    """Download a Firefox build (e.g. a Taskcluster try-build artifact) if not
+    cached. Return path to the binary. The cache key is derived from the URL,
+    so swapping between builds doesn't redownload."""
+    key = hashlib.sha1(url.encode()).hexdigest()[:12]
+    install_dir = CACHE / f"firefox-{key}"
+    label = f"Firefox build ({url})"
     binary = install_dir / "firefox"
     if binary.exists():
         return binary
@@ -328,9 +261,9 @@ def build_driver(firefox: Path, geckodriver: Path,
     # default throwaway profile.
     options.add_argument("-profile")
     options.add_argument(str(PROFILE))
-    # The same profile is used with the latest Nightly and with the (older)
-    # custom build, and Firefox otherwise refuses to open a profile last used
-    # by a newer version (it exits right away).
+    # The same profile is used with local builds and with the (possibly older)
+    # try build, and Firefox otherwise refuses to open a profile last used by
+    # a newer version (it exits right away).
     options.add_argument("-allow-downgrade")
     # Disable Firefox's runtime-applied "recommended" WebDriver preferences.
     # Those stub real endpoints (e.g. identity.fxaccounts.auth.uri →
@@ -361,8 +294,8 @@ def build_driver(firefox: Path, geckodriver: Path,
     for key, value in (extra_prefs or {}).items():
         options.set_preference(key, value)
     # Clear LD_LIBRARY_PATH inherited from the parent shell: Firefox devs
-    # often point it at a local ASAN build, which breaks the downloaded
-    # Nightly's updater and makes Firefox exit 127 before Marionette comes up.
+    # often point it at a local ASAN build, which breaks other builds (e.g. the
+    # downloaded try build) and makes Firefox exit 127 before Marionette comes up.
     service = Service(
         executable_path=str(geckodriver),
         # Allow Marionette's chrome-context switch, needed to flip privileged
@@ -844,10 +777,9 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
     return result
 
 
-# The comparison matrix. All configs run on the custom build (FIREFOX_CUSTOM_URL):
-# the proxy transport follows the inner automatically, a TCP inner (normal
-# endpoint) tunnels via h3 CONNECT, a QUIC inner (h3 endpoint, primed) via h3
-# connect-udp/MASQUE. Protocols are confirmed from each result at runtime.
+# The comparison matrix. The proxy transport follows the inner automatically: a
+# TCP inner (normal endpoint) tunnels via h3 CONNECT, a QUIC inner (h3 endpoint,
+# primed) via h3 connect-udp/MASQUE. Protocols are confirmed from each result at runtime.
 MATRIX = [
     # label, run_once kwargs, skip_reason
     ("1-direct-h1h2",    dict(vpn=False, h3=False), None),
@@ -914,10 +846,17 @@ def add_browser_args(parser: argparse.ArgumentParser) -> None:
         help="run Firefox without a window (for machines without a display, "
              "e.g. a server over SSH)",
     )
-    parser.add_argument(
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument(
         "--firefox", type=Path, metavar="PATH",
-        help="use this Firefox binary (e.g. a local build's "
-             "obj-*/dist/bin/firefox) instead of downloading one",
+        help="use this Firefox binary (default: the sibling checkout's "
+             "optimized build, ../../firefox/obj-release/dist/bin/firefox)",
+    )
+    which.add_argument(
+        "--try-build", metavar="URL",
+        help="download (once, into .cache/) and use the Firefox build at URL "
+             "instead of a local build, e.g. a try push's "
+             "public/build/target.tar.xz Taskcluster artifact",
     )
     parser.add_argument(
         "--profile-dir", type=Path, metavar="DIR", default=PROFILE,
@@ -947,15 +886,23 @@ def bench_from_args(args: argparse.Namespace) -> Bench:
                  page_port=args.page_port)
 
 
-def resolve_firefox(path: Path | None, *, custom: bool) -> Path:
-    """`path` if given (it must exist), else a downloaded build: the custom
-    one (FIREFOX_CUSTOM_URL) with `custom`, otherwise the latest Nightly."""
-    if path:
-        firefox = path.resolve()
+def resolve_firefox(args: argparse.Namespace) -> Path:
+    """The Firefox binary picked by add_browser_args' options: the downloaded
+    build from --try-build URL, else --firefox PATH, else LOCAL_FIREFOX."""
+    if args.try_build:
+        return ensure_firefox(args.try_build)
+    if args.firefox:
+        firefox = args.firefox.resolve()
         if not firefox.is_file():
             sys.exit(f"--firefox {firefox} not found")
         return firefox
-    return ensure_firefox(FIREFOX_CUSTOM_URL if custom else FIREFOX_NIGHTLY_URL)
+    firefox = LOCAL_FIREFOX.resolve()
+    if not firefox.is_file():
+        sys.exit(f"no local Firefox build at {firefox}. Build it with\n"
+                 f"  cd {LOCAL_FIREFOX.parents[3]} && "
+                 f"MOZCONFIG={(ROOT / 'mozconfig.release').resolve()} ./mach build\n"
+                 "or pass --firefox PATH or --try-build URL")
+    return firefox
 
 
 def main() -> None:
@@ -977,15 +924,10 @@ def main() -> None:
              "end-to-end iteration fast; numbers are not meaningful",
     )
     parser.add_argument(
-        "--custom-firefox", action="store_true",
-        help="use the hardcoded custom build (see FIREFOX_CUSTOM_URL) "
-             "instead of the latest Nightly",
-    )
-    parser.add_argument(
         "--matrix", action="store_true",
         help="run the full comparison matrix (direct h2, direct h3, VPN "
-             "h2-CONNECT, VPN h3-CONNECT, VPN h3-MASQUE) on the custom build, "
-             "one result per config",
+             "h2-CONNECT, VPN h3-CONNECT, VPN h3-MASQUE), one result per "
+             "config",
     )
     parser.add_argument(
         "--repeat", type=int, default=1, metavar="N",
@@ -1011,9 +953,7 @@ def main() -> None:
     PROFILE.mkdir(exist_ok=True)
 
     bench = bench_from_args(args)
-    # The matrix always uses the custom build (configs 4/5 need it).
-    firefox = resolve_firefox(args.firefox,
-                              custom=args.custom_firefox or args.matrix)
+    firefox = resolve_firefox(args)
     geckodriver = ensure_geckodriver()
     print(f"Using {firefox_version(firefox)}")
 
