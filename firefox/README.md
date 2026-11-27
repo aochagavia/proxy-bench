@@ -1,6 +1,6 @@
 # Firefox driver (fireflare)
 
-Drives Firefox to run the [`@cloudflare/speedtest`](https://github.com/cloudflare/speedtest) library against the self-hosted speed test server and proxy ([`../server`](../server)). It records throughput, latency, jitter, plus per-measurement points, and saves structured JSON results. A separate `report.py` renders the JSON files as a self-contained HTML report (summary table + boxplots).
+Drives Firefox to run the [`@cloudflare/speedtest`](https://github.com/cloudflare/speedtest) library against the self-hosted speed test server and proxy ([`../server`](../server)). It records throughput, latency, jitter, plus per-measurement points, and saves structured JSON results. A separate `report.py` renders the JSON files as a self-contained HTML report (summary table + boxplots). Runs of the same config (e.g. from `--repeat`) are aggregated. Runs of one config made with different Firefox builds, or that took different paths, are kept as separate rows.
 
 ## Report
 

@@ -3,7 +3,15 @@
 Usage: `uv run report.py [DIR]` → writes `DIR/report.html` (DIR defaults to
 `results/`).
 
-Layout: one explained section per run (what the run actually did, across the
+Runs are aggregated per connection path: a directory from
+`main.py --matrix --repeat N` has N runs of each config, and the report shows
+one row, card, and chart color per config rather than per run. Headline
+numbers are the median across runs, with the range next to them. Each run's
+number counts once, so one bad run can't drag a config's figure the way it
+would drag a mean. Runs of one config that used different Firefox builds or
+took different paths are not merged: each combination gets its own row.
+
+Layout: one explained section per path (what its runs actually did, across the
 three connection dimensions), then a compact metrics table, then the graphs.
 """
 
@@ -14,6 +22,7 @@ import html
 import json
 import statistics
 import sys
+from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
@@ -50,6 +59,52 @@ def load_runs(results: Path) -> list[dict]:
     return runs
 
 
+def build_name(r: dict) -> str:
+    """The Firefox build a run used. Results saved before main.py recorded
+    `build` only have the version in the user agent."""
+    b = r.get("build")
+    if b:
+        name = f"Firefox {b.get('version', '?')} (build {b.get('buildId', '?')}"
+        if b.get("sourceStamp"):
+            name += f", rev {b['sourceStamp'][:12]}"
+        return name + ")"
+    ua = r.get("userAgent") or ""
+    if "Firefox/" in ua:
+        return f"Firefox {ua.rpartition('Firefox/')[2]} (from user agent)"
+    return "unknown build"
+
+
+def group_runs(runs: list[dict]) -> list[dict]:
+    """Group runs by config label (by path for runs made outside --matrix).
+
+    Runs of one config are merged only if they took the same path and used the
+    same build. Otherwise each combination is its own group, named after what
+    sets it apart, and a warning says so: merging, say, a 157 and a 163 run
+    would make a median of two different things."""
+    groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
+    for r in runs:
+        groups[(r.get("config") or r["name"], r["name"], build_name(r))].append(r)
+    by_config: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+    for key in groups:
+        by_config[key[0]].append(key)
+    for config, keys in sorted(by_config.items()):
+        if len(keys) > 1:
+            print(f"warning: runs of {config} differ in path or build, so "
+                  f"they are shown as {len(keys)} separate rows: "
+                  + "; ".join(f"{name}, {build}" for _, name, build in sorted(keys)),
+                  file=sys.stderr)
+    out = []
+    for key in sorted(groups):
+        config, name, build = key
+        siblings = by_config[config]
+        label = name
+        if len({b for _, _, b in siblings}) > 1:
+            label += f" · {build}"
+        out.append({"config": config, "name": label, "build": build,
+                    "facts": groups[key][0]["facts"], "runs": groups[key]})
+    return out
+
+
 def fmt_bytes(n: float) -> str:
     for unit, scale in [("GB", 1e9), ("MB", 1e6), ("kB", 1e3)]:
         if n >= scale:
@@ -57,12 +112,12 @@ def fmt_bytes(n: float) -> str:
     return f"{int(n)} B"
 
 
-def run_sections(runs: list[dict]) -> str:
-    """One explained card per run: the name, a plain-English description of the
-    path, and the key facts (the three dimensions)."""
+def run_sections(groups: list[dict]) -> str:
+    """One explained card per path: the name, a plain-English description of
+    the path, the key facts (the three dimensions), and the runs behind it."""
     out = []
-    for r in runs:
-        f = r["facts"]
+    for g in groups:
+        f = g["facts"]
         if not f["proxied"]:
             expl = (f"Firefox connects straight to the origin with no proxy; "
                     f"the origin serves over {f['origin']}.")
@@ -88,17 +143,20 @@ def run_sections(runs: list[dict]) -> str:
                     ("Proxy tunnel", f["tunnel"]),
                     ("HTTP to origin", f["origin"]),
                     ("Proxy host", f"{f['host']}:{f['port']}")]
-        rows += [("Run time", pretty_ts(r.get("ts", ""))),
-                 ("Result file", r["file"])]
-        if r.get("profile_file"):
-            rows.append(("Profiler profile (Networking preset)",
-                         r["profile_file"]))
+        rows.append(("Firefox build", g["build"]))
+        for i, r in enumerate(g["runs"], start=1):
+            run = f"{pretty_ts(r.get('ts', ''))} · {r['file']}"
+            if r.get("profile_file"):
+                run += f" · profile (Networking preset): {r['profile_file']}"
+            rows.append((f"Run {i}" if len(g["runs"]) > 1 else "Run", run))
         dl = "".join(
             f"<dt>{html.escape(k)}</dt><dd>{html.escape(str(v))}</dd>"
             for k, v in rows
         )
+        n = len(g["runs"])
         out.append(
-            f"<details class='run'><summary>{html.escape(r['name'])}</summary>"
+            f"<details class='run'><summary>{html.escape(g['name'])}"
+            f"{f' ({n} runs)' if n > 1 else ''}</summary>"
             f"<p>{expl}</p><dl>{dl}</dl></details>"
         )
     return "".join(out)
@@ -146,46 +204,102 @@ def ttfb_points(r: dict, kind: str) -> list[float]:
     return pts[-LOADED_LATENCY_MAX_POINTS:]
 
 
-def metrics_table(runs: list[dict]) -> str:
-    """Compact metrics-only table; qualitative details live in the run sections."""
-    def num(r: dict, key: str, scale: float = 1.0) -> str:
-        v = (r.get("summary") or {}).get(key)
-        return "-" if v is None else f"{v / scale:.1f}"
+def run_metric(r: dict, key: str) -> float | None:
+    """One run's headline number for a metric: the speed test's own summary
+    value, or for latency the median ttfb of that run's pings."""
+    if key.startswith("ttfb:"):
+        pts = ttfb_points(r, key[len("ttfb:"):])
+        return statistics.median(pts) if pts else None
+    return (r.get("summary") or {}).get(key)
 
-    def ttfb(r: dict, kind: str) -> str:
-        pts = ttfb_points(r, kind)
-        return f"{statistics.median(pts):.1f}" if pts else "-"
+
+def fmt_agg(vals: list[float], scale: float, decimals: int) -> str:
+    """Median across runs as table-cell HTML, with the range across runs below
+    it when the runs disagree."""
+    if not vals:
+        return "-"
+    vs = [v / scale for v in vals]
+    med = f"{statistics.median(vs):.{decimals}f}"
+    lo, hi = f"{min(vs):.{decimals}f}", f"{max(vs):.{decimals}f}"
+    if lo == hi:
+        return med
+    return f"{med}<br><span class='range'>{lo}–{hi}</span>"
+
+
+def metrics_table(groups: list[dict]) -> str:
+    """Compact metrics-only table, one row per path; qualitative details live in
+    the path sections."""
+    def agg(key: str, scale: float = 1.0, decimals: int = 1):
+        def cell(g: dict) -> str:
+            vals = [v for v in (run_metric(r, key) for r in g["runs"])
+                    if v is not None]
+            return fmt_agg(vals, scale, decimals)
+        return cell
     cols = [
-        ("Run", lambda r: r["name"]),
-        ("Download (Mbps)", lambda r: num(r, "download", 1e6)),
-        ("Upload (Mbps)",   lambda r: num(r, "upload", 1e6)),
-        ("Latency idle (ms)",  lambda r: ttfb(r, "idle")),
-        ("Latency ↓load (ms)", lambda r: ttfb(r, "download")),
-        ("Latency ↑load (ms)", lambda r: ttfb(r, "upload")),
-        ("Jitter (ms)",         lambda r: num(r, "jitter")),
+        ("Path", lambda g: html.escape(g["name"])),
+        ("Runs", lambda g: str(len(g["runs"]))),
+        ("Download (Mbps)", agg("download", 1e6, 0)),
+        ("Upload (Mbps)",   agg("upload", 1e6, 0)),
+        ("Latency idle (ms)",  agg("ttfb:idle")),
+        ("Latency ↓load (ms)", agg("ttfb:download")),
+        ("Latency ↑load (ms)", agg("ttfb:upload")),
+        ("Jitter (ms)",         agg("jitter")),
     ]
     thead = "".join(f"<th>{html.escape(n)}</th>" for n, _ in cols)
     rows = "".join(
-        "<tr>" + "".join(f"<td>{html.escape(fn(r))}</td>" for _, fn in cols) + "</tr>"
-        for r in runs
+        "<tr>" + "".join(f"<td>{fn(g)}</td>" for _, fn in cols) + "</tr>"
+        for g in groups
     )
-    return f"<table><thead><tr>{thead}</tr></thead><tbody>{rows}</tbody></table>"
+    table = f"<table><thead><tr>{thead}</tr></thead><tbody>{rows}</tbody></table>"
+    if any(len(g["runs"]) > 1 for g in groups):
+        table += ("<p class='note'>Each figure is the median across a path's "
+                  "runs of that run's own number, with the range across runs "
+                  "below it (left out when all runs agree). Use <code>compare.py</code> to tell whether two "
+                  "sets of runs really differ.</p>")
+    return table
 
 
-def fig_bandwidth_boxes(runs: list[dict], points_key: str, title: str) -> go.Figure:
-    """One boxplot per size bucket; runs overlay as colored traces."""
-    sizes = sorted({p["bytes"] for r in runs for p in r.get(points_key) or []})
+def fig_runs(groups: list[dict]) -> go.Figure:
+    """Each run's download and upload as one dot, per path. Shows how much the
+    headline numbers move from run to run, which the pooled charts above hide."""
+    metrics = [("download", "download"), ("upload", "upload")]
+    fig = go.Figure()
+    for g in groups:
+        xs, ys, text = [], [], []
+        for label, key in metrics:
+            for r in g["runs"]:
+                v = run_metric(r, key)
+                if v is not None:
+                    xs.append(label)
+                    ys.append(v / 1e6)
+                    text.append(pretty_ts(r.get("ts", "")))
+        fig.add_box(name=g["name"], x=xs, y=ys, text=text, boxpoints="all",
+                    jitter=0.3, hovertemplate="%{y:.0f} Mbps<br>%{text}")
+    fig.update_layout(
+        title="Throughput of each run", yaxis_title="Mbps", boxmode="group",
+        yaxis_rangemode="tozero",
+        xaxis=dict(categoryorder="array", categoryarray=[m[0] for m in metrics]),
+    )
+    return fig
+
+
+def fig_bandwidth_boxes(groups: list[dict], points_key: str, title: str) -> go.Figure:
+    """One boxplot per size bucket; paths overlay as colored traces, each
+    pooling the transfers of all its runs."""
+    sizes = sorted({p["bytes"] for g in groups for r in g["runs"]
+                    for p in r.get(points_key) or []})
     size_labels = [fmt_bytes(s) for s in sizes]
     fig = go.Figure()
-    for r in runs:
+    for g in groups:
         by_size: dict[int, list[float]] = {s: [] for s in sizes}
-        for p in r.get(points_key) or []:
-            by_size[p["bytes"]].append(p["bps"] / 1e6)
+        for r in g["runs"]:
+            for p in r.get(points_key) or []:
+                by_size[p["bytes"]].append(p["bps"] / 1e6)
         xs, ys = [], []
         for s in sizes:
             xs.extend([fmt_bytes(s)] * len(by_size[s]))
             ys.extend(by_size[s])
-        fig.add_box(name=r["name"], x=xs, y=ys, boxpoints="all", jitter=0.3)
+        fig.add_box(name=g["name"], x=xs, y=ys, boxpoints="all", jitter=0.3)
     fig.update_layout(
         title=title, yaxis_title="Mbps", boxmode="group",
         xaxis=dict(categoryorder="array", categoryarray=size_labels),
@@ -193,22 +307,23 @@ def fig_bandwidth_boxes(runs: list[dict], points_key: str, title: str) -> go.Fig
     return fig
 
 
-def fig_latency_boxes(runs: list[dict]) -> go.Figure:
-    # Same ttfb samples as the metrics table, so the distribution and the
-    # median in the table describe the same data.
+def fig_latency_boxes(groups: list[dict]) -> go.Figure:
+    # Same ttfb samples the metrics table takes each run's median of, pooled
+    # across the path's runs.
     buckets = [
         ("unloaded",        "idle"),
         ("during download", "download"),
         ("during upload",   "upload"),
     ]
     fig = go.Figure()
-    for r in runs:
+    for g in groups:
         xs, ys = [], []
         for label, kind in buckets:
-            vals = ttfb_points(r, kind)
-            xs.extend([label] * len(vals))
-            ys.extend(vals)
-        fig.add_box(name=r["name"], x=xs, y=ys, boxpoints="all", jitter=0.3)
+            for r in g["runs"]:
+                vals = ttfb_points(r, kind)
+                xs.extend([label] * len(vals))
+                ys.extend(vals)
+        fig.add_box(name=g["name"], x=xs, y=ys, boxpoints="all", jitter=0.3)
     fig.update_layout(
         title="Latency", yaxis_title="ms",
         boxmode="group",
@@ -261,6 +376,7 @@ th:first-child, td:first-child { text-align: left; }
 th { background: var(--th-bg); }
 hr { border: none; border-top: 1px solid var(--border); margin: 2em 0; }
 .note { color: var(--ink-2); font-size: .9em; max-width: 75ch; }
+td .range { color: var(--ink-2); font-size: .82em; white-space: nowrap; }
 details.run { border: 1px solid var(--card-border);
               border-left: 4px solid var(--card-accent);
               border-radius: 5px; padding: .4em 1.1em; margin: 1em 0;
@@ -278,7 +394,7 @@ code { background: var(--code-bg); padding: 0 .25em; border-radius: 3px; }
 SERIES_SLOTS = 8  # number of --series-* custom properties in STYLE
 
 # Draws the figures (FIGS, filled in by main) in the current theme's colors,
-# and redraws them when the system switches between light and dark. Each run
+# and redraws them when the system switches between light and dark. Each path
 # keeps its slot (trace i -> --series-(i+1)) in every chart and in both modes.
 CHART_SCRIPT = """
 const scheme = matchMedia('(prefers-color-scheme: dark)');
@@ -333,15 +449,19 @@ def main() -> None:
     if not runs:
         raise SystemExit(f"no JSON runs in {results}/")
 
+    groups = group_runs(runs)
+
     figs = [
-        fig_bandwidth_boxes(runs, "downloadBandwidthPoints", "Download by transfer size"),
-        fig_bandwidth_boxes(runs, "uploadBandwidthPoints",   "Upload by transfer size"),
-        fig_latency_boxes(runs),
+        fig_bandwidth_boxes(groups, "downloadBandwidthPoints", "Download by transfer size"),
+        fig_bandwidth_boxes(groups, "uploadBandwidthPoints",   "Upload by transfer size"),
+        fig_latency_boxes(groups),
+        # Last: a sanity check
+        fig_runs(groups),
     ]
-    if len(runs) > SERIES_SLOTS:
-        print(f"warning: {len(runs)} runs but only {SERIES_SLOTS} chart colors; "
-              "runs past the 8th reuse colors (the legend still names them)",
-              file=sys.stderr)
+    if len(groups) > SERIES_SLOTS:
+        print(f"warning: {len(groups)} paths but only {SERIES_SLOTS} chart "
+              "colors; paths past the 8th reuse colors (the legend still "
+              "names them)", file=sys.stderr)
     # The figures are drawn by CHART_SCRIPT rather than plotly's own to_html
     # snippets, so they come up in the reader's theme on the first paint
     # instead of being restyled after.
@@ -368,16 +488,19 @@ def main() -> None:
         "library against a self-hosted speed test server under different "
         "connection paths, both directly and through Firefox's in-browser IP "
         "protection proxy (pointed at a self-hosted proxy), and records "
-        "throughput, latency, and jitter. Each run below is one measurement over "
-        "one path; its section explains how Firefox reached the proxy "
+        "throughput, latency, and jitter. Each section below is one path, "
+        "measured over one or more runs; it explains how Firefox reached the "
+        "proxy "
         "(<a href='https://www.rfc-editor.org/rfc/rfc9113'>HTTP/2</a> vs "
         "<a href='https://www.rfc-editor.org/rfc/rfc9114'>HTTP/3</a>), how the "
         "proxy reached the origin "
         "(<a href='https://www.rfc-editor.org/rfc/rfc9110#section-9.3.6'>CONNECT</a> "
         "vs <a href='https://www.rfc-editor.org/rfc/rfc9298'>MASQUE connect-udp</a>), "
         "and the HTTP version negotiated with the origin.</p>"
-        f"<h2>Connection paths compared ({len(runs)})</h2>" + run_sections(runs)
-        + "<hr>" + metrics_table(runs)
+        f"<h2>Connection paths compared ({len(groups)}"
+        f"{f', {len(runs)} runs' if len(runs) > len(groups) else ''})</h2>"
+        + run_sections(groups)
+        + "<hr>" + metrics_table(groups)
         + "<p class='note'>Why some sizes/paths have no box below: (1) download "
         "and upload measure different transfer-size sets (download 100 kB to "
         "250 MB, upload 100 kB to 50 MB), so a size in one chart need not appear "
@@ -385,7 +508,8 @@ def main() -> None:
         "transfer size and adaptively skips the larger sizes once its running "
         "bandwidth estimate says they would exceed that budget, so slower paths "
         "(most visibly MASQUE) collect no samples for the big sizes, and even "
-        "fast paths sometimes drop the very largest.</p>"
+        "fast paths sometimes drop the very largest. With several runs per path, "
+        "each box pools the transfers of all of them.</p>"
         + "".join(graphs)
         + chart_script
         + "</body></html>"

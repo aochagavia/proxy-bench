@@ -27,7 +27,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from facts import run_facts, short_name
-from report import ttfb_points
+from report import build_name, ttfb_points
 
 MIN_RUNS_FOR_VERDICT = 3
 
@@ -69,21 +69,8 @@ def load_side(path: Path) -> dict[str, list[dict]]:
 
 
 def build_label(runs: dict[str, list[dict]]) -> str:
-    """The Firefox build(s) a side ran on. Results saved before main.py
-    recorded `build` only have the version in the user agent."""
-    builds = set()
-    for r in (r for rs in runs.values() for r in rs):
-        b = r.get("build")
-        if b:
-            parts = [b.get("version", "?"), f"build {b.get('buildId', '?')}"]
-            if b.get("sourceStamp"):
-                parts.append(f"rev {b['sourceStamp'][:12]}")
-            builds.add(", ".join(parts))
-        else:
-            ua = r.get("userAgent") or ""
-            builds.add(ua.rpartition("Firefox/")[2] + " (from user agent)"
-                       if "Firefox/" in ua else "unknown")
-    return "; ".join(sorted(builds))
+    """The Firefox build(s) a side ran on."""
+    return "; ".join(sorted({build_name(r) for rs in runs.values() for r in rs}))
 
 
 def verdict(a: list[float], b: list[float], higher_is_better: bool) -> str:
