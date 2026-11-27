@@ -6,6 +6,7 @@ JSON.
 from __future__ import annotations
 
 import argparse
+import configparser
 import hashlib
 import json
 import os
@@ -266,6 +267,20 @@ def firefox_version(firefox: Path) -> str:
         [str(firefox), "--version"], capture_output=True, text=True, check=True
     )
     return out.stdout.strip()
+
+
+def firefox_build(firefox: Path) -> dict:
+    """Which build `firefox` is, from the application.ini next to it: version,
+    BuildID, and for automation builds the source repo and changeset. Saved in
+    each result so compare.py can say what each side ran. A local build has no
+    SourceStamp, but its BuildID changes on every rebuild."""
+    ini = configparser.ConfigParser(interpolation=None)
+    ini.read(firefox.parent / "application.ini")
+    app = ini["App"] if ini.has_section("App") else {}
+    build = {"version": app.get("Version"), "buildId": app.get("BuildID"),
+             "sourceRepository": app.get("SourceRepository"),
+             "sourceStamp": app.get("SourceStamp")}
+    return {k: v for k, v in build.items() if v}
 
 
 def scrub_profile_test_stubs() -> None:
@@ -759,6 +774,7 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
     if label:
         result["config"] = label
     result["bench"] = {"server": bench.server, "proxy": bench.proxy}
+    result["build"] = firefox_build(firefox)
     out_path = save_result(result, debug=debug, label=label)
     if prof_tmp and prof_tmp.exists():
         prof_path = out_path.with_name(out_path.stem + ".profile.json")
@@ -911,17 +927,25 @@ def main() -> None:
              "one result per config",
     )
     parser.add_argument(
+        "--repeat", type=int, default=1, metavar="N",
+        help="run N times (the whole matrix N times with --matrix, so the "
+             "configs interleave), one result JSON per run. Use 5 or more for "
+             "compare.py to tell real differences from noise",
+    )
+    parser.add_argument(
         "--results-dir", type=Path, metavar="DIR",
         help="where to save result JSONs (default: ./results)",
     )
     add_browser_args(parser)
     args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("--repeat must be at least 1")
 
     require_linux_x86_64()
     PROFILE = args.profile_dir.resolve()
     RESULTS = (args.results_dir or RESULTS).resolve()
     CACHE.mkdir(exist_ok=True)
-    RESULTS.mkdir(exist_ok=True)
+    RESULTS.mkdir(parents=True, exist_ok=True)
     PROFILE.mkdir(exist_ok=True)
 
     bench = bench_from_args(args)
@@ -931,16 +955,24 @@ def main() -> None:
     geckodriver = ensure_geckodriver()
     print(f"Using {firefox_version(firefox)}")
 
+    def repeat_header(i: int) -> None:
+        if args.repeat > 1:
+            print(f"\n########## repeat {i}/{args.repeat} ##########")
+
     if args.matrix:
-        run_matrix(firefox, geckodriver, debug=args.debug, profile=args.profile,
-                   headless=args.headless, bench=bench)
+        for i in range(1, args.repeat + 1):
+            repeat_header(i)
+            run_matrix(firefox, geckodriver, debug=args.debug,
+                       profile=args.profile, headless=args.headless, bench=bench)
         return
 
     server, base_url = serve_page(bench)
     try:
-        run_once(firefox, geckodriver, base_url, vpn=args.vpn, h3=args.h3,
-                 debug=args.debug, profile=args.profile, headless=args.headless,
-                 bench=bench)
+        for i in range(1, args.repeat + 1):
+            repeat_header(i)
+            run_once(firefox, geckodriver, base_url, vpn=args.vpn, h3=args.h3,
+                     debug=args.debug, profile=args.profile,
+                     headless=args.headless, bench=bench)
     finally:
         server.shutdown()
 

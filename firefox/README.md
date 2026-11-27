@@ -51,10 +51,13 @@ The persistent profile lives at `./profile/` (gitignored) and is reused across r
    uv run main.py --vpn          # through IP protection (CONNECT tunnel)
    uv run main.py --vpn --h3 --custom-firefox   # end-to-end HTTP/3 over MASQUE (try build)
    uv run main.py --matrix       # all five comparison paths, one result JSON each
+   uv run main.py --matrix --repeat 5 --results-dir results-foo   # the matrix 5 times, for compare.py
    uv run main.py --matrix --profile   # also capture a Firefox Profiler "Networking" profile per run
    uv run main.py --debug        # tiny measurement set; for plumbing changes
    uv run main.py --headless     # no browser window (combinable with any of the above)
    ```
+
+`--repeat N` runs the matrix N times back to back, so each config gets N results and the configs interleave (a slow drift in the machine hits all of them alike). `--results-dir` keeps one build's runs apart from another's.
 
 Use `--firefox PATH` to run a local build instead of a downloaded one (e.g. `--firefox ../../firefox/obj-x86_64-pc-linux-gnu/dist/bin/firefox`), and `--profile-dir DIR` to use a profile other than `./profile`.
 
@@ -67,6 +70,16 @@ How it works:
 - Alt-Svc is turned off for the non-h3 configurations, so they stay on TCP even though the server advertises HTTP/3. The h3 configurations prime Alt-Svc with one request, then drop all connections, so the speed test opens fresh HTTP/3 ones.
 - The self-signed certificates are accepted through WebDriver's insecure-certs mode. `network.http.http3.disable_when_third_party_roots_found` is turned off, otherwise Firefox refuses HTTP/3 to them.
 - The origin's HTTP version comes from Resource Timing's `nextHopProtocol`.
+
+## Comparing two sets of runs (`compare.py`)
+
+```
+uv run compare.py results results-try
+```
+
+For each config in both directories, `compare.py` prints each side's median and range (across runs) for download, upload and latency, the change from A to B, and a verdict. Each result JSON counts as one data point. A run can sit 5-10% from its build's mean, so record at least 3 runs per side (`--repeat 5` is better). With fewer, `compare.py` shows the numbers but gives no verdict. A change is marked real only when the two sides' ranges don't overlap. With 5 runs per side that is roughly a Mann-Whitney test at p < 0.01.
+
+It also checks that both sides took the same connection path for each config. It uses the two TCP-only configs (1 and 3) as a control: they barely touch the HTTP/3 code, so if they move by more than 5%, the machine changed between the sides and the other differences are suspect. Each result records the Firefox build it ran on (version, BuildID and, for try builds, the changeset), and `compare.py` prints it for each side. Older results only have the version from the user agent.
 
 ## Loaded-latency probe (`probe.py`)
 
@@ -88,5 +101,6 @@ The argument is a `--matrix` configuration, by number or label (`5` or `5-proxy-
 - `probe.py`: the loaded-latency probe, built on `main.py`.
 - `facts.py`: names a run's connection path (transport to the proxy, tunnel, origin HTTP version). Shared by `main.py` and `report.py`.
 - `report.py`: renders `results/` as `results/report.html`.
+- `compare.py`: compares two result directories, config by config.
 - `pages/`: the pages Firefox loads. `speedtest.html` runs the speed test, `probe.html` the probe. Both are served by the driver itself on `localhost4:8080`.
 - `results/`: checked-in results from the latest full matrix, with their report.
