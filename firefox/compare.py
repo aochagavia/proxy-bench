@@ -1,8 +1,8 @@
 """Compare the runs in two result directories, config by config.
 
-Usage: `uv run compare.py A B` (e.g. `results results-try`). Reports, per
-config and metric, each side's median and range across runs and the change
-from A to B.
+Usage: `uv run compare.py A B` (e.g. `results/20261127T124409Z results/try`).
+Reports, per config and metric, each side's median and range across runs and
+the change from A to B.
 
 The unit is the run: each result JSON is one data point. The transfers inside
 a run are not independent of each other, so pooling them would make the

@@ -32,8 +32,17 @@ from facts import expected_facts, run_facts, short_name
 
 ROOT = Path(__file__).parent
 CACHE = ROOT / ".cache"
-RESULTS = ROOT / "results"
+# Each run (one invocation) gets its own results/<utc-timestamp>/ unless
+# --results-dir says otherwise. results/ itself is not checked in.
+RESULTS_ROOT = ROOT / "results"
+RESULTS = RESULTS_ROOT
+TS_FORMAT = "%Y%m%dT%H%M%SZ"
 PROFILE = ROOT / "profile"
+
+
+def utc_timestamp() -> str:
+    return datetime.now(timezone.utc).strftime(TS_FORMAT)
+
 
 FIREFOX_NIGHTLY_URL = (
     "https://download.mozilla.org/?product=firefox-nightly-latest-ssl"
@@ -682,7 +691,7 @@ def collect_results(driver: webdriver.Firefox, url: str, timeout_s: int = 300) -
 
 
 def save_result(result: dict, *, debug: bool, label: str | None = None) -> Path:
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    ts = utc_timestamp()
     parts = []
     if label:
         parts.append(label)
@@ -934,7 +943,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--results-dir", type=Path, metavar="DIR",
-        help="where to save result JSONs (default: ./results)",
+        help="where to save result JSONs (default: a new "
+             "./results/<utc-timestamp>/)",
     )
     add_browser_args(parser)
     args = parser.parse_args()
@@ -943,7 +953,7 @@ def main() -> None:
 
     require_linux_x86_64()
     PROFILE = args.profile_dir.resolve()
-    RESULTS = (args.results_dir or RESULTS).resolve()
+    RESULTS = (args.results_dir or RESULTS_ROOT / utc_timestamp()).resolve()
     CACHE.mkdir(exist_ok=True)
     RESULTS.mkdir(parents=True, exist_ok=True)
     PROFILE.mkdir(exist_ok=True)

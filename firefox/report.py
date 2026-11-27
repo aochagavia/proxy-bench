@@ -1,7 +1,7 @@
-"""Render an HTML report from the JSON runs in results/.
+"""Render an HTML report from the JSON runs in a results directory.
 
 Usage: `uv run report.py [DIR]` → writes `DIR/report.html` (DIR defaults to
-`results/`).
+the latest `results/<utc-timestamp>/`, i.e. the last `main.py` run).
 
 Runs are aggregated per connection path: a directory from
 `main.py --matrix --repeat N` has N runs of each config, and the report shows
@@ -42,6 +42,17 @@ def pretty_ts(ts: str) -> str:
             "%Y-%m-%d %H:%M:%S UTC")
     except ValueError:
         return ts or "-"
+
+
+def latest_results() -> Path | None:
+    """The newest results/<utc-timestamp>/ directory, if any."""
+    dirs = []
+    for d in RESULTS.glob("*/"):
+        try:
+            dirs.append((datetime.strptime(d.name, "%Y%m%dT%H%M%SZ"), d))
+        except ValueError:
+            continue  # probe-* runs, or a hand-named --results-dir
+    return max(dirs)[1] if dirs else None
 
 
 def load_runs(results: Path) -> list[dict]:
@@ -442,9 +453,12 @@ scheme.addEventListener('change', drawCharts);
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("results", nargs="?", type=Path, default=RESULTS,
-                        help="directory of JSON runs (default: results/)")
-    results = parser.parse_args().results
+    parser.add_argument("results", nargs="?", type=Path,
+                        help="directory of JSON runs (default: the latest "
+                             "results/<utc-timestamp>/)")
+    results = parser.parse_args().results or latest_results()
+    if results is None:
+        raise SystemExit(f"no results/<utc-timestamp>/ directories in {RESULTS}/")
     runs = load_runs(results)
     if not runs:
         raise SystemExit(f"no JSON runs in {results}/")

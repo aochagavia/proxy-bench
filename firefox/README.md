@@ -4,7 +4,7 @@ Drives Firefox to run the [`@cloudflare/speedtest`](https://github.com/cloudflar
 
 ## Report
 
-A rendered comparison report is checked in at [results/report.html](results/report.html). It puts five connection paths side by side: direct HTTP/1.1 or HTTP/2, direct HTTP/3, and Firefox's in-browser IP-protection (VPN) proxy reached three ways (HTTP/2 CONNECT, HTTP/3 CONNECT, and HTTP/3 MASQUE connect-udp), with throughput, latency, and jitter per path. Generate the data with `uv run main.py --matrix`, then render with `uv run report.py`.
+The report puts five connection paths side by side: direct HTTP/1.1 or HTTP/2, direct HTTP/3, and Firefox's in-browser IP-protection (VPN) proxy reached three ways (HTTP/2 CONNECT, HTTP/3 CONNECT, and HTTP/3 MASQUE connect-udp), with throughput, latency, and jitter per path. Generate the data with `uv run main.py --matrix`, then render with `uv run report.py`, which writes `report.html` next to the latest run's results.
 
 ## Requirements
 
@@ -51,19 +51,19 @@ The persistent profile lives at `./profile/` (gitignored) and is reused across r
    uv run main.py --vpn          # through IP protection (CONNECT tunnel)
    uv run main.py --vpn --h3 --custom-firefox   # end-to-end HTTP/3 over MASQUE (try build)
    uv run main.py --matrix       # all five comparison paths, one result JSON each
-   uv run main.py --matrix --repeat 5 --results-dir results-foo   # the matrix 5 times, for compare.py
+   uv run main.py --matrix --repeat 5 --results-dir results/foo   # the matrix 5 times, for compare.py
    uv run main.py --matrix --profile   # also capture a Firefox Profiler "Networking" profile per run
    uv run main.py --debug        # tiny measurement set; for plumbing changes
    uv run main.py --headless     # no browser window (combinable with any of the above)
    ```
 
-`--repeat N` runs the matrix N times back to back, so each config gets N results and the configs interleave (a slow drift in the machine hits all of them alike). `--results-dir` keeps one build's runs apart from another's.
+`--repeat N` runs the matrix N times back to back, so each config gets N results and the configs interleave (a slow drift in the machine hits all of them alike). Each invocation saves into a fresh `results/<utc-timestamp>/` directory; `--results-dir` picks the directory instead (e.g. to give a build's runs a memorable name). `results/` isn't checked in.
 
 Use `--firefox PATH` to run a local build instead of a downloaded one (e.g. `--firefox ../../firefox/obj-release/dist/bin/firefox`), and `--profile-dir DIR` to use a profile other than `./profile`.
 
 When benchmarking local builds, ensure they have been built with `MOZCONFIG=mozconfig.release` (otherwise some optimizations are disabled in Rust code, which has a massive impact on HTTP/3 performance). These builds end up in `obj-release/`.
 
-Output JSON files land in `results/`, named `<tag>-<utc-timestamp>.json`. The tag records, in order: the `--matrix` config label (only in matrix runs); `debug` (only with `--debug`); on `--vpn` runs `proxy-<v>` for the transport to the proxy (`h3` = QUIC with connect-udp negotiated to the proxy, `h2` = TCP CONNECT); and `origin-<v>` for the HTTP version negotiated with the origin, which reflects the destination tunnel method (`h2` = CONNECT, `h3` = connect-udp end to end).
+Output JSON files land in `results/<utc-timestamp>/` (or `--results-dir`), named `<tag>-<utc-timestamp>.json`. The tag records, in order: the `--matrix` config label (only in matrix runs); `debug` (only with `--debug`); on `--vpn` runs `proxy-<v>` for the transport to the proxy (`h3` = QUIC with connect-udp negotiated to the proxy, `h2` = TCP CONNECT); and `origin-<v>` for the HTTP version negotiated with the origin, which reflects the destination tunnel method (`h2` = CONNECT, `h3` = connect-udp end to end).
 
 How it works:
 
@@ -76,7 +76,7 @@ How it works:
 ## Comparing two sets of runs (`compare.py`)
 
 ```
-uv run compare.py results results-try
+uv run compare.py results/20261127T124409Z results/try
 ```
 
 For each config in both directories, `compare.py` prints each side's median and range (across runs) for download, upload and latency, the change from A to B, and a verdict. Each result JSON counts as one data point. A run can sit 5-10% from its build's mean, so record at least 3 runs per side (`--repeat 5` is better). With fewer, `compare.py` shows the numbers but gives no verdict. A change is marked real only when the two sides' ranges don't overlap. With 5 runs per side that is roughly a Mann-Whitney test at p < 0.01.
@@ -95,14 +95,14 @@ uv run probe.py 5 --env MOZ_LOG=timestamp,nsHttp:5 --env MOZ_LOG_FILE=/tmp/fx.lo
 uv run probe.py 5 --pref network.http.http3.enable_qlog=true --env TMPDIR=/tmp/qlog
 ```
 
-The argument is a `--matrix` configuration, by number or label (`5` or `5-proxy-h3masque`). It takes the same `--firefox`, `--profile-dir`, `--headless`, `--server`, `--proxy` and `--page-port` options as `main.py`, plus `--pref` and `--env` for Firefox prefs and environment variables (e.g. logging, or switches in a local build). It prints a per-round summary (throughput, ping percentiles, the first pings and the slow ones, each as `sent at +ms: ttfb ms`), and saves the full result to `results-probe/`, which isn't checked in. With `enable_qlog`, Firefox writes qlog files for each QUIC connection under `$TMPDIR/qlog_<pid>/`.
+The argument is a `--matrix` configuration, by number or label (`5` or `5-proxy-h3masque`). It takes the same `--firefox`, `--profile-dir`, `--headless`, `--server`, `--proxy` and `--page-port` options as `main.py`, plus `--pref` and `--env` for Firefox prefs and environment variables (e.g. logging, or switches in a local build). It prints a per-round summary (throughput, ping percentiles, the first pings and the slow ones, each as `sent at +ms: ttfb ms`), and saves the full result to `results/probe-<utc-timestamp>/` (or `--results-dir`). With `enable_qlog`, Firefox writes qlog files for each QUIC connection under `$TMPDIR/qlog_<pid>/`.
 
 ## Files
 
 - `main.py`: downloads Firefox and geckodriver, drives Firefox through WebDriver (IP protection, prefs, profiler), runs one configuration or the `--matrix`, and saves results.
 - `probe.py`: the loaded-latency probe, built on `main.py`.
 - `facts.py`: names a run's connection path (transport to the proxy, tunnel, origin HTTP version). Shared by `main.py` and `report.py`.
-- `report.py`: renders `results/` as `results/report.html`.
+- `report.py`: renders a results directory (by default the latest `results/<utc-timestamp>/`) as `report.html` inside it.
 - `compare.py`: compares two result directories, config by config.
 - `pages/`: the pages Firefox loads. `speedtest.html` runs the speed test, `probe.html` the probe. Both are served by the driver itself on `localhost4:8080`.
-- `results/`: checked-in results from the latest full matrix, with their report.
+- `results/`: run results, one directory per run. Not checked in.

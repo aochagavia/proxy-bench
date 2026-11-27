@@ -15,8 +15,8 @@ blocking). A run takes ~20 s, against minutes for the full speed test.
 
 CONFIG is one of the --matrix configurations, by number or label (1-direct-h1h2,
 2-direct-h3, 3-proxy-h2connect, 4-proxy-h3connect, 5-proxy-h3masque). The full
-result is saved as JSON under results-probe/ (not checked in); a summary is
-printed.
+result is saved as JSON under results/probe-<utc-timestamp>/ (not checked in);
+a summary is printed.
 """
 
 from __future__ import annotations
@@ -30,7 +30,6 @@ from pathlib import Path
 import main as fireflare
 
 PROBE_HTML = (fireflare.ROOT / "pages" / "probe.html").read_text()
-RESULTS_PROBE = fireflare.ROOT / "results-probe"
 
 
 def pref_value(v: str) -> bool | int | str:
@@ -107,8 +106,8 @@ def main() -> None:
     parser.add_argument("--slow-ms", type=float, default=20,
                         help="list pings slower than this (default: %(default)s)")
     parser.add_argument("--results-dir", type=Path, metavar="DIR",
-                        default=RESULTS_PROBE,
-                        help="where to save the result (default: ./results-probe)")
+                        help="where to save the result (default: a new "
+                             "./results/probe-<utc-timestamp>/)")
     fireflare.add_browser_args(parser)
     args = parser.parse_args()
 
@@ -122,8 +121,12 @@ def main() -> None:
 
     fireflare.require_linux_x86_64()
     fireflare.PROFILE = args.profile_dir.resolve()
-    fireflare.RESULTS = args.results_dir.resolve()
-    for d in (fireflare.CACHE, fireflare.RESULTS, fireflare.PROFILE):
+    fireflare.RESULTS = (
+        args.results_dir
+        or fireflare.RESULTS_ROOT / f"probe-{fireflare.utc_timestamp()}"
+    ).resolve()
+    fireflare.RESULTS.mkdir(parents=True, exist_ok=True)
+    for d in (fireflare.CACHE, fireflare.PROFILE):
         d.mkdir(exist_ok=True)
     # Inherited by geckodriver, and from it by Firefox.
     os.environ.update(dict(args.env))
