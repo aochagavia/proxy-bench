@@ -1,10 +1,11 @@
 # Speed test server and proxy
 
 A speed test server and a MASQUE-style forward proxy for benchmarking Firefox's built-in VPN. Both are built on
-[h2o](https://github.com/h2o/h2o) (as `libh2o`) and speak HTTPS only, each with its own self-signed certificate.
+[h2o](https://github.com/h2o/h2o) (as `libh2o`) and speak HTTPS only, each with its own self-signed certificate. HTTP/1.1 is not
+supported: over TCP, the TLS handshake fails unless the client offers `h2` via ALPN.
 
 - **`speedtest-server`** mimics the parts of `speed.cloudflare.com` that the
-  [`@cloudflare/speedtest`](https://www.npmjs.com/package/@cloudflare/speedtest) client uses, over HTTP/1.1, HTTP/2 and HTTP/3:
+  [`@cloudflare/speedtest`](https://www.npmjs.com/package/@cloudflare/speedtest) client uses, over HTTP/2 and HTTP/3:
   - `GET /__down?bytes=N` returns N bytes of `0`s. The client also uses it with `bytes=0` for latency probes.
   - `POST /__up?bytes=N` streams the request body and discards it.
   - `POST /__results` accepts the final results the client posts.
@@ -13,7 +14,7 @@ A speed test server and a MASQUE-style forward proxy for benchmarking Firefox's 
   - `--docroot www` serves [`www/index.html`](www/index.html), a page that runs the real client against the server, for browser runs. Static files carry
     `Access-Control-Allow-Origin: *`, so pages on other origins can import `www/speedtest.js`.
 - **`connect-proxy`** handles tunnels only:
-  - HTTP CONNECT (TCP) over HTTP/1.1, HTTP/2 and HTTP/3.
+  - HTTP CONNECT (TCP) over HTTP/2 and HTTP/3.
   - CONNECT-UDP (RFC 9298, `/.well-known/masque/udp/{host}/{port}/`) over HTTP/3, with UDP payloads carried as HTTP Datagrams
     (RFC 9297). The capsule fallback is deliberately not supported.
   - Destinations are restricted by an allowlist that is checked against resolved IP addresses. By default it only allows the
@@ -95,9 +96,11 @@ The server logs one line per request when it completes, including the HTTP versi
 
 ## Implementation notes
 
-- `src/common.c` holds the plumbing that h2o's standalone server normally provides. It sets up TLS over TCP (OpenSSL, ALPN h2 and
-  http/1.1) and QUIC (picotls with the fusion AES-GCM engine, ALPN h3). It also provides a QUIC CID encryptor, a resumption-token
-  generator (h2o's HTTP/3 server sends NEW_TOKEN frames and crashes without one), the listeners, CPU pinning and logging.
+- `src/common.c` holds the plumbing that h2o's standalone server normally provides. It sets up TLS over TCP (OpenSSL, ALPN h2
+  only) and QUIC (picotls with the fusion AES-GCM engine, ALPN h3). h2o serves HTTP/1.1 whenever ALPN does not select h2, so
+  TCP handshakes that don't offer h2, or send no ALPN at all, are aborted with a `no_application_protocol` alert. It also
+  provides a QUIC CID encryptor, a resumption-token generator (h2o's HTTP/3 server sends NEW_TOKEN frames and crashes without one), the
+  listeners, CPU pinning and logging.
 - The proxy uses h2o's own CONNECT / CONNECT-UDP handlers and ACL unchanged. To log the moment a tunnel is established without
   patching h2o, it registers a small "observer" handler in front of them. That handler inserts a pass-through output stream into
   the request, so it sees the 2xx response being submitted. h2o skips response filters for tunnels, so a regular filter would not

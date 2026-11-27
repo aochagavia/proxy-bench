@@ -11,7 +11,7 @@ Firefox against them, directly and through the proxy over HTTP/2 CONNECT, HTTP/3
 | directory | what | language |
 |---|---|---|
 | [`server/`](server) | `speedtest-server`, a stand-in for `speed.cloudflare.com`, and `connect-proxy`, a CONNECT / CONNECT-UDP proxy standing in for the IP-protection servers. Built on a patched h2o. | C |
-| [`tests/`](tests) | Protocol tests for the server and proxy, using curl, a Go HTTP/3 client and the speed test client under Node. | shell, Go, JS |
+| [`tests/`](tests) | Protocol tests for the server and proxy, using curl and a Go HTTP/3 client. | shell, Go |
 | [`firefox/`](firefox) | The Firefox driver (fireflare): runs the speed test in Firefox across five connection paths, saves the results as JSON under `firefox/results/` and renders a report. | Python |
 
 Each directory has its own README with the details.

@@ -129,7 +129,7 @@ class Bench:
     the page use it. The page is therefore reached through the proxy too, and
     the proxy's allowlist must include the page port.
     """
-    server: str   # host:port of the speed test server (HTTPS, h1/h2/h3)
+    server: str   # host:port of the speed test server (HTTPS, h2/h3)
     proxy: str    # host:port of the CONNECT / CONNECT-UDP proxy
     page_port: int
 
@@ -328,6 +328,10 @@ def build_driver(firefox: Path, geckodriver: Path,
     # default throwaway profile.
     options.add_argument("-profile")
     options.add_argument(str(PROFILE))
+    # The same profile is used with the latest Nightly and with the (older)
+    # custom build, and Firefox otherwise refuses to open a profile last used
+    # by a newer version (it exits right away).
+    options.add_argument("-allow-downgrade")
     # Disable Firefox's runtime-applied "recommended" WebDriver preferences.
     # Those stub real endpoints (e.g. identity.fxaccounts.auth.uri →
     # https://{server}/dummy/fxa) to isolate tests, which breaks anything
@@ -346,6 +350,9 @@ def build_driver(firefox: Path, geckodriver: Path,
     # a self-signed or overridden one counts as.
     options.set_preference(
         "network.http.http3.disable_when_third_party_roots_found", False)
+    # IP protection is off by default; whether the proxy runs is decided per
+    # run by set_ip_protection().
+    options.set_preference("browser.ipProtection.enabled", True)
     # The egress location picks a country from the server list; ours only has
     # the recommended one.
     options.set_preference("browser.ipProtection.egressLocation", "")
@@ -396,7 +403,8 @@ def set_ip_protection(driver: webdriver.Firefox, enabled: bool) -> None:
     Flipping `browser.ipProtection.userEnabled` alone only changes the
     persisted UI toggle, the proxy doesn't actually start. We also call
     IPPProxyManager.start()/stop() the same way the panel UI does.
-    Requires: profile already signed in + `browser.ipProtection.enabled=true`.
+    No sign-in is needed: the Firefox Account auth provider is replaced by a
+    local stub (see installLocalAuthProvider below).
     """
     print(f"{'Starting' if enabled else 'Stopping'} IP protection proxy...")
     driver.set_script_timeout(60)
@@ -423,6 +431,49 @@ def set_ip_protection(driver: webdriver.Firefox, enabled: bool) -> None:
                   },
                 };
                 Services.obs.addObserver(observer, 'http-on-stop-request');
+                // Replace the Firefox Account auth provider with a local stub,
+                // so no sign-in (and no request to Mozilla's Guardian service)
+                // is needed: it is always "ready" and hands out an unsigned
+                // pass. Firefox never checks the pass's signature, and our
+                // proxy ignores the pass. Everything in IP protection reaches
+                // the provider through IPProtectionService.authProvider, so
+                // swapping it at runtime is enough.
+                async function installLocalAuthProvider() {
+                  const base = 'moz-src:///toolkit/components/ipprotection/';
+                  const { IPPAuthProvider } = ChromeUtils.importESModule(
+                    base + 'IPPAuthProvider.sys.mjs');
+                  const { ProxyPass, ProxyUsage } = ChromeUtils.importESModule(
+                    base + 'GuardianTypes.sys.mjs');
+                  const { IPProtectionService } = ChromeUtils.importESModule(
+                    base + 'IPProtectionService.sys.mjs');
+                  if (IPProtectionService.authProvider?.isFireflareStub) return;
+                  const now = Math.floor(Date.now() / 1000);
+                  const b64 = o => btoa(JSON.stringify(o));
+                  const token = [
+                    b64({ alg: 'none', typ: 'JWT' }),
+                    // all claims are required by ProxyPass.bodySchema
+                    b64({ sub: 'fireflare', aud: 'https://localhost/',
+                          iss: 'fireflare', iat: now, nbf: now - 60,
+                          exp: now + 7 * 24 * 3600 }),
+                    'unsigned',
+                  ].join('.');
+                  const unlimited = () => new ProxyUsage(null, null, null, true);
+                  class LocalAuthProvider extends IPPAuthProvider {
+                    get isFireflareStub() { return true; }
+                    get isReady() { return true; }
+                    get hasUpgraded() { return true; }
+                    get helpers() { return []; }
+                    async enroll() { return { isEnrolledAndEntitled: true }; }
+                    async aboutToStart() { return null; }
+                    async fetchProxyPass() {
+                      return { pass: new ProxyPass(token), status: 200,
+                               usage: unlimited() };
+                    }
+                    async fetchProxyUsage() { return unlimited(); }
+                  }
+                  IPProtectionService.setAuthProvider(new LocalAuthProvider());
+                  IPProtectionService.updateState();
+                }
                 // The proxy may already be up: IP protection restores its
                 // last state at startup. A second start() then re-initializes
                 // the live connection and fails ("Double initialization").
@@ -432,6 +483,7 @@ def set_ip_protection(driver: webdriver.Firefox, enabled: bool) -> None:
                 // restart it then. isDefaultModeActive is undefined on older
                 // builds, which have no such modes.
                 const starting = (async () => {
+                  await installLocalAuthProvider();
                   if (IPPProxyManager.state === 'activating') {
                     // Joins the activation already in flight.
                     await IPPProxyManager.start(true, false);
@@ -869,8 +921,8 @@ def add_browser_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--profile-dir", type=Path, metavar="DIR", default=PROFILE,
-        help="persistent Firefox profile to use (default: ./profile). Must be "
-             "signed in for --vpn, see the README",
+        help="persistent Firefox profile to use (default: ./profile, created "
+             "on first run)",
     )
     parser.add_argument(
         "--server", default="localhost4:8443", metavar="HOST:PORT",
@@ -917,7 +969,7 @@ def main() -> None:
     parser.add_argument(
         "--vpn", action="store_true",
         help="enable Firefox's IP protection, pointed at the local proxy, "
-             "before measuring (requires the profile to already be signed in)",
+             "before measuring (no sign-in needed, see the README)",
     )
     parser.add_argument(
         "--debug", action="store_true",
@@ -931,7 +983,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--matrix", action="store_true",
-        help="run the full comparison matrix (direct h1/h2, direct h3, VPN "
+        help="run the full comparison matrix (direct h2, direct h3, VPN "
              "h2-CONNECT, VPN h3-CONNECT, VPN h3-MASQUE) on the custom build, "
              "one result per config",
     )

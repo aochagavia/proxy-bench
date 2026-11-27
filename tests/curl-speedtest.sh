@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Replays the request sequence of the @cloudflare/speedtest client with curl, reusing one connection like a browser does.
+# Replays the request sequence of the @cloudflare/speedtest client with curl over HTTP/2, reusing one connection like a browser
+# does.
 #
-#   tests/curl-speedtest.sh [--http1.1|--http2] [--proxy https://localhost:4433 [--proxy-http2]] [--quick]
+#   tests/curl-speedtest.sh [--proxy https://localhost:4433] [--quick]   (the proxy is also spoken to over HTTP/2)
 #
 # Checks that every response is a 200 with the expected body size, and prints per-request timings.
 set -euo pipefail
@@ -12,9 +13,7 @@ origin="${ORIGIN:-https://localhost:8443}"
 http=--http2 proxy=() quick=0
 while [ $# -gt 0 ]; do
     case "$1" in
-        --http1.1|--http2) http="$1" ;;
-        --proxy) proxy+=(--proxy "$2" --proxy-cacert server/certs/connect-proxy.crt); shift ;;
-        --proxy-http2) proxy+=(--proxy-http2) ;;
+        --proxy) proxy+=(--proxy "$2" --proxy-cacert server/certs/connect-proxy.crt --proxy-http2); shift ;;
         --quick) quick=1 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac

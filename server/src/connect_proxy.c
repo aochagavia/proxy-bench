@@ -1,10 +1,10 @@
 /*
  * connect-proxy: a libh2o-based HTTPS forward proxy that only supports tunnels:
  *
- *   - HTTP CONNECT (RFC 9110) over HTTP/1.1, HTTP/2 and HTTP/3, for TCP
+ *   - HTTP CONNECT (RFC 9110) over HTTP/2 and HTTP/3, for TCP
  *   - CONNECT-UDP (RFC 9298, path /.well-known/masque/udp/{host}/{port}/) over HTTP/3, with UDP payloads carried in HTTP
- *     Datagrams (RFC 9297). The capsule fallback (DATAGRAM capsules on the request stream, the only option over HTTP/1.1 and
- *     HTTP/2) is deliberately not supported: such requests are refused with 400
+ *     Datagrams (RFC 9297). The capsule fallback (DATAGRAM capsules on the request stream, the only option over HTTP/2) is
+ *     deliberately not supported: such requests are refused with 400
  *
  * Destinations are restricted by an allowlist (h2o's CONNECT ACL, matched against resolved addresses). The moment a tunnel is
  * established, a log line is printed with the HTTP version, the tunnel type and (for UDP) whether HTTP Datagrams or capsules are
@@ -206,7 +206,7 @@ static int on_req_observe(h2o_handler_t *_self, h2o_req_t *req)
         return -1;
 
     /* UDP payloads are only forwarded as HTTP Datagrams (RFC 9297); the capsule fallback is not supported, so that benchmarks
-     * never silently run over it. Over HTTP/1.1 and HTTP/2 there are only capsules; over HTTP/3 the peer must have enabled
+     * never silently run over it. Over HTTP/2 there are only capsules; over HTTP/3 the peer must have enabled
      * datagrams. If the peer's SETTINGS have not arrived yet, the request is let through, and h2o tears the tunnel down should it
      * turn out that datagrams cannot be used (see patches/h2o-03-connect-udp-datagrams-only.patch). */
     if (type == TUNNEL_UDP) {

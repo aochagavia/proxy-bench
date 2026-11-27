@@ -16,10 +16,8 @@ Two ways in:
 
 from __future__ import annotations
 
-# A non-h3 run is served over whichever of HTTP/1.1 or HTTP/2 the server
-# picks, directly or through a CONNECT tunnel. Only the measured result says
-# which, so the prediction names both.
-EITHER_H1_H2 = "HTTP/1.1 or HTTP/2"
+# The server does not support HTTP/1.1 (see server/README.md).
+NON_H3_ORIGIN = "HTTP/2"
 
 
 def pretty_http(v: str | None) -> str:
@@ -70,11 +68,11 @@ def expected_facts(*, vpn: bool, h3: bool, disable_h3: bool = False) -> dict:
     the proxy hop itself to HTTP/2.
     """
     if not vpn:
-        return direct_facts("HTTP/3" if h3 else EITHER_H1_H2)
+        return direct_facts("HTTP/3" if h3 else NON_H3_ORIGIN)
     return {"proxied": True,
             "transport": "HTTP/2" if disable_h3 else "HTTP/3",
             "tunnel": "MASQUE connect-udp" if h3 else "CONNECT",
-            "origin": "HTTP/3" if h3 else EITHER_H1_H2,
+            "origin": "HTTP/3" if h3 else NON_H3_ORIGIN,
             "host": None, "port": None}
 
 

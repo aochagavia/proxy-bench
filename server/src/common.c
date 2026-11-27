@@ -111,10 +111,6 @@ void bench_pin_cpu(const char *name, int cpu)
 const char *bench_http_version(int version)
 {
     switch (version) {
-    case 0x100:
-        return "HTTP/1.0";
-    case 0x101:
-        return "HTTP/1.1";
     case 0x200:
         return "HTTP/2";
     case 0x300:
@@ -171,7 +167,7 @@ void bench_setup_signals(void)
 
 void bench_print_listen_usage(const bench_listen_opts_t *opts)
 {
-    fprintf(stderr, "  --listen HOST:PORT   address to listen on, TCP (HTTP/1.1, HTTP/2) and UDP (HTTP/3); may be repeated.\n"
+    fprintf(stderr, "  --listen HOST:PORT   address to listen on, TCP (HTTP/2) and UDP (HTTP/3); may be repeated.\n"
                     "                       IPv6 addresses must be bracketed. Default: 127.0.0.1 and [::1] on the default port\n"
                     "  --cert FILE          PEM certificate\n"
                     "  --key FILE           PEM private key\n"
@@ -268,6 +264,32 @@ static X509 *load_certificate(const char *path)
     return cert;
 }
 
+/* HTTP/1.1 is not supported: over TCP, only HTTP/2 is served. h2o serves HTTP/1.1 whenever ALPN does not select h2, so both
+ * callbacks below abort the handshake with a no_application_protocol alert unless the client offers h2. */
+static int on_alpn_select(SSL *ssl, const unsigned char **out, unsigned char *outlen, const unsigned char *in, unsigned int inlen,
+                          void *arg)
+{
+    static const unsigned char h2[] = "\x02h2";
+    if (SSL_select_next_proto((unsigned char **)out, outlen, h2, sizeof(h2) - 1, in, inlen) != OPENSSL_NPN_NEGOTIATED) {
+        bench_log("refused TLS connection: the client did not offer h2 via ALPN (HTTP/1.1 is not supported)");
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    }
+    return SSL_TLSEXT_ERR_OK;
+}
+
+/* the ALPN callback is not called at all if the ClientHello has no ALPN extension */
+static int on_client_hello(SSL *ssl, int *al, void *arg)
+{
+    const unsigned char *ext;
+    size_t extlen;
+    if (!SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_application_layer_protocol_negotiation, &ext, &extlen)) {
+        bench_log("refused TLS connection: the client sent no ALPN (HTTP/1.1 is not supported)");
+        *al = SSL_AD_NO_APPLICATION_PROTOCOL;
+        return SSL_CLIENT_HELLO_ERROR;
+    }
+    return SSL_CLIENT_HELLO_SUCCESS;
+}
+
 static SSL_CTX *setup_openssl(const bench_listen_opts_t *opts)
 {
     SSL_CTX *ssl_ctx = SSL_CTX_new(TLS_server_method());
@@ -277,8 +299,8 @@ static SSL_CTX *setup_openssl(const bench_listen_opts_t *opts)
         fatal("failed to load certificate chain from %s", opts->cert_file);
     if (SSL_CTX_use_PrivateKey_file(ssl_ctx, opts->key_file, SSL_FILETYPE_PEM) != 1)
         fatal("failed to load private key from %s", opts->key_file);
-    /* advertise h2 and http/1.1 via ALPN */
-    h2o_ssl_register_alpn_protocols(ssl_ctx, h2o_alpn_protocols);
+    SSL_CTX_set_client_hello_cb(ssl_ctx, on_client_hello, NULL);
+    SSL_CTX_set_alpn_select_cb(ssl_ctx, on_alpn_select, NULL);
     return ssl_ctx;
 }
 
@@ -491,11 +513,11 @@ void bench_start_listeners(h2o_context_t *ctx, h2o_globalconf_t *globalconf, con
         unsigned short port = opts.listen[i].port;
         int v6 = strchr(host, ':') != NULL;
 
-        /* TCP: HTTP/1.1 and HTTP/2 over TLS (ALPN) */
+        /* TCP: HTTP/2 over TLS (ALPN h2 only) */
         int tcp_fd = open_tcp_listener(host, port);
         h2o_socket_t *tcp_sock = h2o_evloop_socket_create(ctx->loop, tcp_fd, H2O_SOCKET_FLAG_DONT_READ);
         h2o_socket_read_start(tcp_sock, on_tcp_accept);
-        bench_log("listening on https://%s%s%s:%u (TCP: HTTP/1.1, HTTP/2)", v6 ? "[" : "", host, v6 ? "]" : "", port);
+        bench_log("listening on https://%s%s%s:%u (TCP: HTTP/2)", v6 ? "[" : "", host, v6 ? "]" : "", port);
 
         /* UDP: HTTP/3 */
         if (qctx != NULL) {

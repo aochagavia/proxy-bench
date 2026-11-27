@@ -4,7 +4,7 @@ Drives Firefox to run the [`@cloudflare/speedtest`](https://github.com/cloudflar
 
 ## Report
 
-The report puts five connection paths side by side: direct HTTP/1.1 or HTTP/2, direct HTTP/3, and Firefox's in-browser IP-protection (VPN) proxy reached three ways (HTTP/2 CONNECT, HTTP/3 CONNECT, and HTTP/3 MASQUE connect-udp), with throughput, latency, and jitter per path. Generate the data with `uv run main.py --matrix`, then render with `uv run report.py`, which writes `report.html` next to the latest run's results.
+The report puts five connection paths side by side: direct HTTP/2, direct HTTP/3, and Firefox's in-browser IP-protection (VPN) proxy reached three ways (HTTP/2 CONNECT, HTTP/3 CONNECT, and HTTP/3 MASQUE connect-udp), with throughput, latency, and jitter per path. Generate the data with `uv run main.py --matrix`, then render with `uv run report.py`, which writes `report.html` next to the latest run's results.
 
 ## Requirements
 
@@ -15,20 +15,16 @@ The report puts five connection paths side by side: direct HTTP/1.1 or HTTP/2, d
 
 Firefox Nightly and geckodriver are downloaded on first run into `.cache/`. All commands below run from this directory (`firefox/`).
 
-## One-time setup for `--vpn`
+## IP protection without signing in
 
-IP protection needs a Firefox profile that's already signed in and has the feature turned on, because it fetches a proxy pass from Mozilla before it connects. The pass is sent to the local proxy, which ignores it. Do this once:
+`--vpn` runs need no Firefox Account. Normally IP protection only starts for a signed-in, entitled user, and fetches a proxy pass
+from Mozilla's Guardian service first. Instead, before starting the proxy, `main.py` replaces the Firefox Account auth provider
+(`IPProtectionService.authProvider`) with a local stub. The stub is always ready and hands out an unsigned pass that is valid
+for a week. Firefox never checks the pass's signature, and the local proxy ignores the pass, so no request goes to Guardian.
+`browser.ipProtection.enabled` is set at launch.
 
-```
-env LD_LIBRARY_PATH='' ./.cache/firefox/firefox -profile ./profile
-```
-
-Then in that Firefox window:
-1. Go to `about:config`, set `browser.ipProtection.enabled = true`.
-2. Sign in to a Firefox Account.
-3. Quit Firefox cleanly (releasing the profile lock).
-
-The persistent profile lives at `./profile/` (gitignored) and is reused across runs. `--vpn` runs toggle the proxy on; runs without `--vpn` turn it off.
+The persistent profile lives at `./profile/` (gitignored, created on first run) and is reused across runs. `--vpn` runs toggle
+the proxy on; runs without `--vpn` turn it off.
 
 ## Run
 
@@ -46,7 +42,7 @@ The persistent profile lives at `./profile/` (gitignored) and is reused across r
 2. Run fireflare:
 
    ```
-   uv run main.py                # direct (HTTP/1.1 or HTTP/2)
+   uv run main.py                # direct (HTTP/2)
    uv run main.py --h3           # direct HTTP/3
    uv run main.py --vpn          # through IP protection (CONNECT tunnel)
    uv run main.py --vpn --h3 --custom-firefox   # end-to-end HTTP/3 over MASQUE (try build)

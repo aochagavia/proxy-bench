@@ -1,5 +1,5 @@
 /*
- * speedtest-server: a libh2o-based HTTPS server (HTTP/1.1, HTTP/2, HTTP/3) that mimics the endpoints of speed.cloudflare.com used
+ * speedtest-server: a libh2o-based HTTPS server (HTTP/2, HTTP/3) that mimics the endpoints of speed.cloudflare.com used
  * by the @cloudflare/speedtest client:
  *
  *   GET  /__down?bytes=N   responds with N bytes (used for download measurements, and with bytes=0 for latency measurements)
