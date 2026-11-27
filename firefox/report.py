@@ -13,10 +13,12 @@ import argparse
 import html
 import json
 import statistics
+import sys
 from datetime import datetime
 from pathlib import Path
 
 import plotly.graph_objects as go
+from plotly.offline import get_plotlyjs
 
 from facts import pretty_http, run_facts, short_name
 
@@ -215,28 +217,110 @@ def fig_latency_boxes(runs: list[dict]) -> go.Figure:
     return fig
 
 
+# Light and dark colors, picked by the reader's system setting. The charts read
+# the same custom properties (see CHART_SCRIPT), so this is the only place the
+# colors live. The --series-* slots are one categorical palette stepped per
+# mode (light steps for the white surface, dark steps for the dark one), in a
+# fixed order that keeps adjacent boxes apart under color-vision deficiencies.
 STYLE = """
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff; --ink: #222222; --ink-2: #555555;
+  --rule: #eeeeee; --border: #cccccc; --th-bg: #f4f4f4;
+  --card-border: #ddddee; --card-accent: #4a90d9; --card-bg: #fafcff;
+  --code-bg: #eeeeff;
+  --chart-ink: #191919; --chart-ink-2: #666666;
+  --chart-grid: #e7e7e7; --chart-axis: #c2c2c2;
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894;
+  --series-4: #f2a600; --series-5: #ee7fac; --series-6: #008a17;
+  --series-7: #6a4ce2; --series-8: #ec4647;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+    --rule: #303030; --border: #474747; --th-bg: #242424;
+    --card-border: #353a44; --card-accent: #338ced; --card-bg: #1f2227;
+    --code-bg: #2b2d3a;
+    --chart-ink: #efefef; --chart-ink-2: #9c9c9c;
+    --chart-grid: #303030; --chart-axis: #474747;
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888;
+    --series-4: #d28e05; --series-5: #e24d8b; --series-6: #0aac23;
+    --series-7: #9887ef; --series-8: #eb6263;
+  }
+  a:link { color: #6aabf1; }
+  a:visited { color: #9887ef; }
+}
 body { font-family: system-ui, sans-serif; max-width: 1100px; margin: 2em auto;
-       padding: 0 1em; line-height: 1.45; color: #222; }
+       padding: 0 1em; line-height: 1.45; color: var(--ink);
+       background: var(--bg); }
 h1 { margin-bottom: 0; }
-h2 { border-bottom: 2px solid #eee; padding-bottom: .2em; margin-top: 1.6em; }
+h2 { border-bottom: 2px solid var(--rule); padding-bottom: .2em; margin-top: 1.6em; }
 table { border-collapse: collapse; margin: 1em 0; width: 100%; }
-th, td { border: 1px solid #ccc; padding: 0.4em 0.8em; text-align: right; }
+th, td { border: 1px solid var(--border); padding: 0.4em 0.8em; text-align: right; }
 th:first-child, td:first-child { text-align: left; }
-th { background: #f4f4f4; }
-hr { border: none; border-top: 1px solid #ccc; margin: 2em 0; }
-.note { color: #555; font-size: .9em; max-width: 75ch; }
-details.run { border: 1px solid #dde; border-left: 4px solid #4a90d9;
+th { background: var(--th-bg); }
+hr { border: none; border-top: 1px solid var(--border); margin: 2em 0; }
+.note { color: var(--ink-2); font-size: .9em; max-width: 75ch; }
+details.run { border: 1px solid var(--card-border);
+              border-left: 4px solid var(--card-accent);
               border-radius: 5px; padding: .4em 1.1em; margin: 1em 0;
-              background: #fafcff; }
+              background: var(--card-bg); }
 details.run summary { cursor: pointer; font-weight: 600; font-size: 1.1em;
                       margin: .2em 0; }
 details.run p { margin: .5em 0 .6em; }
 details.run dl { display: grid; grid-template-columns: max-content 1fr;
                 gap: .15em 1.2em; margin: 0; }
-details.run dt { font-weight: 600; color: #555; }
+details.run dt { font-weight: 600; color: var(--ink-2); }
 details.run dd { margin: 0; font-family: ui-monospace, monospace; font-size: .92em; }
-code { background: #eef; padding: 0 .25em; border-radius: 3px; }
+code { background: var(--code-bg); padding: 0 .25em; border-radius: 3px; }
+"""
+
+SERIES_SLOTS = 8  # number of --series-* custom properties in STYLE
+
+# Draws the figures (FIGS, filled in by main) in the current theme's colors,
+# and redraws them when the system switches between light and dark. Each run
+# keeps its slot (trace i -> --series-(i+1)) in every chart and in both modes.
+CHART_SCRIPT = """
+const scheme = matchMedia('(prefers-color-scheme: dark)');
+function chartTheme() {
+  const css = getComputedStyle(document.documentElement);
+  const v = name => css.getPropertyValue(name).trim();
+  const series = [];
+  for (let i = 1; i <= SERIES_SLOTS; i++) series.push(v('--series-' + i));
+  return { series, bg: v('--bg'), ink: v('--chart-ink'), ink2: v('--chart-ink-2'),
+           grid: v('--chart-grid'), axis: v('--chart-axis') };
+}
+function themedAxis(axis, t, grid) {
+  return { ...axis, showgrid: grid, gridcolor: t.grid, showline: true,
+           linecolor: t.axis, zeroline: false, ticks: '', tickcolor: t.axis,
+           tickfont: { color: t.ink2 },
+           title: { ...(axis && axis.title), font: { color: t.ink2 } } };
+}
+function drawCharts() {
+  const t = chartTheme();
+  for (const { id, fig } of FIGS) {
+    const data = fig.data.map((trace, i) => {
+      const color = t.series[i % t.series.length];
+      return { ...trace, marker: { ...trace.marker, color },
+               line: { ...trace.line, color } };
+    });
+    const l = fig.layout;
+    const layout = {
+      ...l,
+      paper_bgcolor: t.bg, plot_bgcolor: t.bg,
+      font: { family: 'system-ui, sans-serif', color: t.ink2 },
+      title: { ...l.title, font: { color: t.ink } },
+      legend: { ...l.legend, font: { color: t.ink2 } },
+      hoverlabel: { bgcolor: t.bg, bordercolor: t.axis, font: { color: t.ink } },
+      modebar: { bgcolor: 'rgba(0,0,0,0)', color: t.ink2, activecolor: t.ink },
+      xaxis: themedAxis(l.xaxis, t, false),
+      yaxis: themedAxis(l.yaxis, t, true),
+    };
+    Plotly.react(id, data, layout, { responsive: true });
+  }
+}
+drawCharts();
+scheme.addEventListener('change', drawCharts);
 """
 
 
@@ -254,8 +338,24 @@ def main() -> None:
         fig_bandwidth_boxes(runs, "uploadBandwidthPoints",   "Upload by transfer size"),
         fig_latency_boxes(runs),
     ]
-    graphs = [figs[0].to_html(include_plotlyjs="inline", full_html=False)]
-    graphs += [f.to_html(include_plotlyjs=False, full_html=False) for f in figs[1:]]
+    if len(runs) > SERIES_SLOTS:
+        print(f"warning: {len(runs)} runs but only {SERIES_SLOTS} chart colors; "
+              "runs past the 8th reuse colors (the legend still names them)",
+              file=sys.stderr)
+    # The figures are drawn by CHART_SCRIPT rather than plotly's own to_html
+    # snippets, so they come up in the reader's theme on the first paint
+    # instead of being restyled after.
+    fig_json = json.dumps([
+        {"id": f"chart-{i}", "fig": {"data": d["data"], "layout": d["layout"]}}
+        for i, d in enumerate(json.loads(f.to_json()) for f in figs)
+    ]).replace("</", "<\\/")
+    graphs = [f"<div id='chart-{i}' style='height:450px'></div>"
+              for i in range(len(figs))]
+    chart_script = (
+        f"<script>{get_plotlyjs()}</script>"
+        f"<script>const FIGS = {fig_json}; const SERIES_SLOTS = {SERIES_SLOTS};"
+        f"{CHART_SCRIPT}</script>"
+    )
 
     html_out = (
         "<!doctype html><html><head><meta charset='utf-8'>"
@@ -287,6 +387,7 @@ def main() -> None:
         "(most visibly MASQUE) collect no samples for the big sizes, and even "
         "fast paths sometimes drop the very largest.</p>"
         + "".join(graphs)
+        + chart_script
         + "</body></html>"
     )
     report = results / "report.html"
