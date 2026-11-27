@@ -1,4 +1,4 @@
-// Runs the real @cloudflare/speedtest client (www/speedtest.js, from npm) under Node against the speed test server.
+// Runs the real @cloudflare/speedtest client (server/www/speedtest.js, from npm) under Node against the speed test server.
 //
 //   node tests/node-speedtest/run.mjs [ORIGIN]          (default ORIGIN: https://localhost:8443)
 //
@@ -49,7 +49,7 @@ if (process.env.PROXY) {
     });
 }
 
-const { default: SpeedTest } = await import(new URL("../../www/speedtest.js", import.meta.url));
+const { default: SpeedTest } = await import(new URL("../../server/www/speedtest.js", import.meta.url));
 
 const quickMeasurements = [
   { type: "latency", numPackets: 5 },

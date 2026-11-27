@@ -1,0 +1,298 @@
+"""Render an HTML report from the JSON runs in results/.
+
+Usage: `uv run report.py [DIR]` → writes `DIR/report.html` (DIR defaults to
+`results/`).
+
+Layout: one explained section per run (what the run actually did, across the
+three connection dimensions), then a compact metrics table, then the graphs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import statistics
+from datetime import datetime
+from pathlib import Path
+
+import plotly.graph_objects as go
+
+from facts import pretty_http, run_facts, short_name
+
+ROOT = Path(__file__).parent
+RESULTS = ROOT / "results"
+
+
+def pretty_ts(ts: str) -> str:
+    """'20260608T182634Z' → '2026-06-08 18:26:34 UTC'."""
+    try:
+        return datetime.strptime(ts, "%Y%m%dT%H%M%SZ").strftime(
+            "%Y-%m-%d %H:%M:%S UTC")
+    except ValueError:
+        return ts or "-"
+
+
+def load_runs(results: Path) -> list[dict]:
+    runs = []
+    for p in sorted(results.glob("*.json")):
+        if p.name.endswith(".profile.json"):
+            continue  # Gecko profiler capture, not a speed-test result
+        r = {"file": p.name, "ts": p.stem.rpartition("-")[2],
+             **json.loads(p.read_text())}
+        prof = p.with_name(p.stem + ".profile.json")
+        r["profile_file"] = prof.name if prof.exists() else None
+        r["facts"] = run_facts(r)
+        r["name"] = short_name(r["facts"])
+        runs.append(r)
+    return runs
+
+
+def fmt_bytes(n: float) -> str:
+    for unit, scale in [("GB", 1e9), ("MB", 1e6), ("kB", 1e3)]:
+        if n >= scale:
+            return f"{n / scale:g} {unit}"
+    return f"{int(n)} B"
+
+
+def run_sections(runs: list[dict]) -> str:
+    """One explained card per run: the name, a plain-English description of the
+    path, and the key facts (the three dimensions)."""
+    out = []
+    for r in runs:
+        f = r["facts"]
+        if not f["proxied"]:
+            expl = (f"Firefox connects straight to the origin with no proxy; "
+                    f"the origin serves over {f['origin']}.")
+            rows = [("Connection to proxy", "Direct (none)"),
+                    ("Proxy tunnel", "n/a"),
+                    ("HTTP to origin", f["origin"])]
+        elif "udp" in f["tunnel"]:
+            expl = (f"Firefox reaches the IP-protection proxy over "
+                    f"<b>{f['transport']}</b>, then uses MASQUE "
+                    f"<code>connect-udp</code> to tunnel QUIC all the way to the "
+                    f"origin, so the origin connection is <b>{f['origin']}</b> "
+                    f"end to end.")
+            rows = [("Connection to proxy", f["transport"]),
+                    ("Proxy tunnel", f["tunnel"]),
+                    ("HTTP to origin", f["origin"]),
+                    ("Proxy host", f"{f['host']}:{f['port']}")]
+        else:
+            expl = (f"Firefox reaches the IP-protection proxy over "
+                    f"<b>{f['transport']}</b>, then opens a classic "
+                    f"<code>CONNECT</code> (TCP) tunnel to the origin, so the "
+                    f"origin connection is <b>{f['origin']}</b>.")
+            rows = [("Connection to proxy", f["transport"]),
+                    ("Proxy tunnel", f["tunnel"]),
+                    ("HTTP to origin", f["origin"]),
+                    ("Proxy host", f"{f['host']}:{f['port']}")]
+        rows += [("Run time", pretty_ts(r.get("ts", ""))),
+                 ("Result file", r["file"])]
+        if r.get("profile_file"):
+            rows.append(("Profiler profile (Networking preset)",
+                         r["profile_file"]))
+        dl = "".join(
+            f"<dt>{html.escape(k)}</dt><dd>{html.escape(str(v))}</dd>"
+            for k, v in rows
+        )
+        out.append(
+            f"<details class='run'><summary>{html.escape(r['name'])}</summary>"
+            f"<p>{expl}</p><dl>{dl}</dl></details>"
+        )
+    return "".join(out)
+
+
+# @cloudflare/speedtest reports each latency sample as `ping`, which is
+# `ttfb - serverTime` floored at 0, where serverTime is the server's
+# self-reported handling time. Whenever serverTime lands above ttfb the sample
+# underflows to exactly 0, reporting failure as speed.
+#
+# Use ttfb instead: `responseStart - requestStart`, straight from the browser's
+# ResourceTiming, nothing subtracted. It cannot underflow. It is RTT plus the
+# server's pre-header work, which every config pays equally, so it stays
+# comparable across our configs.
+
+# A transfer only counts as "load" if it lasted a while, so the library ignores
+# size buckets whose requests all finished faster than this when computing
+# latency under load. It is a floor on the transfer, not on the ping: at 300
+# Mbps a 100 kB request is done in ~3 ms and loads nothing, so only the 10 MB
+# and larger buckets qualify. Mirrors the library's `loadedRequestMinDuration`.
+LOADED_MIN_TRANSFER_MS = 250
+LOADED_LATENCY_MAX_POINTS = 50  # library's loadedLatencyMaxPoints, as we set it
+
+
+def ttfb_points(r: dict, kind: str) -> list[float]:
+    """Per-sample ttfb in ms for one of the three latency measurements.
+
+    `idle` reads the standalone latency measurement. `download`/`upload` read
+    the pings the library fires alongside each transfer, which it stores per
+    size bucket as `sideLatency`; mirror its own bucket selection so these line
+    up with the measurements it would have reported.
+    """
+    raw = r.get("raw") or {}
+    if kind == "idle":
+        timings = ((raw.get("latency") or {}).get("results") or {}).get("timings") or []
+        return [t["ttfb"] for t in timings if t.get("ttfb") is not None]
+    pts: list[float] = []
+    for bucket in ((raw.get(kind) or {}).get("results") or {}).values():
+        timings = bucket.get("timings") or []
+        if not timings:
+            continue
+        if min(t.get("duration") or 0 for t in timings) < LOADED_MIN_TRANSFER_MS:
+            continue
+        pts += [t["ttfb"] for t in (bucket.get("sideLatency") or []) if t.get("ttfb") is not None]
+    return pts[-LOADED_LATENCY_MAX_POINTS:]
+
+
+def metrics_table(runs: list[dict]) -> str:
+    """Compact metrics-only table; qualitative details live in the run sections."""
+    def num(r: dict, key: str, scale: float = 1.0) -> str:
+        v = (r.get("summary") or {}).get(key)
+        return "-" if v is None else f"{v / scale:.1f}"
+
+    def ttfb(r: dict, kind: str) -> str:
+        pts = ttfb_points(r, kind)
+        return f"{statistics.median(pts):.1f}" if pts else "-"
+    cols = [
+        ("Run", lambda r: r["name"]),
+        ("Download (Mbps)", lambda r: num(r, "download", 1e6)),
+        ("Upload (Mbps)",   lambda r: num(r, "upload", 1e6)),
+        ("Latency idle (ms)",  lambda r: ttfb(r, "idle")),
+        ("Latency ↓load (ms)", lambda r: ttfb(r, "download")),
+        ("Latency ↑load (ms)", lambda r: ttfb(r, "upload")),
+        ("Jitter (ms)",         lambda r: num(r, "jitter")),
+    ]
+    thead = "".join(f"<th>{html.escape(n)}</th>" for n, _ in cols)
+    rows = "".join(
+        "<tr>" + "".join(f"<td>{html.escape(fn(r))}</td>" for _, fn in cols) + "</tr>"
+        for r in runs
+    )
+    return f"<table><thead><tr>{thead}</tr></thead><tbody>{rows}</tbody></table>"
+
+
+def fig_bandwidth_boxes(runs: list[dict], points_key: str, title: str) -> go.Figure:
+    """One boxplot per size bucket; runs overlay as colored traces."""
+    sizes = sorted({p["bytes"] for r in runs for p in r.get(points_key) or []})
+    size_labels = [fmt_bytes(s) for s in sizes]
+    fig = go.Figure()
+    for r in runs:
+        by_size: dict[int, list[float]] = {s: [] for s in sizes}
+        for p in r.get(points_key) or []:
+            by_size[p["bytes"]].append(p["bps"] / 1e6)
+        xs, ys = [], []
+        for s in sizes:
+            xs.extend([fmt_bytes(s)] * len(by_size[s]))
+            ys.extend(by_size[s])
+        fig.add_box(name=r["name"], x=xs, y=ys, boxpoints="all", jitter=0.3)
+    fig.update_layout(
+        title=title, yaxis_title="Mbps", boxmode="group",
+        xaxis=dict(categoryorder="array", categoryarray=size_labels),
+    )
+    return fig
+
+
+def fig_latency_boxes(runs: list[dict]) -> go.Figure:
+    # Same ttfb samples as the metrics table, so the distribution and the
+    # median in the table describe the same data.
+    buckets = [
+        ("unloaded",        "idle"),
+        ("during download", "download"),
+        ("during upload",   "upload"),
+    ]
+    fig = go.Figure()
+    for r in runs:
+        xs, ys = [], []
+        for label, kind in buckets:
+            vals = ttfb_points(r, kind)
+            xs.extend([label] * len(vals))
+            ys.extend(vals)
+        fig.add_box(name=r["name"], x=xs, y=ys, boxpoints="all", jitter=0.3)
+    fig.update_layout(
+        title="Latency", yaxis_title="ms",
+        boxmode="group",
+        xaxis=dict(categoryorder="array", categoryarray=[b[0] for b in buckets]),
+    )
+    return fig
+
+
+STYLE = """
+body { font-family: system-ui, sans-serif; max-width: 1100px; margin: 2em auto;
+       padding: 0 1em; line-height: 1.45; color: #222; }
+h1 { margin-bottom: 0; }
+h2 { border-bottom: 2px solid #eee; padding-bottom: .2em; margin-top: 1.6em; }
+table { border-collapse: collapse; margin: 1em 0; width: 100%; }
+th, td { border: 1px solid #ccc; padding: 0.4em 0.8em; text-align: right; }
+th:first-child, td:first-child { text-align: left; }
+th { background: #f4f4f4; }
+hr { border: none; border-top: 1px solid #ccc; margin: 2em 0; }
+.note { color: #555; font-size: .9em; max-width: 75ch; }
+details.run { border: 1px solid #dde; border-left: 4px solid #4a90d9;
+              border-radius: 5px; padding: .4em 1.1em; margin: 1em 0;
+              background: #fafcff; }
+details.run summary { cursor: pointer; font-weight: 600; font-size: 1.1em;
+                      margin: .2em 0; }
+details.run p { margin: .5em 0 .6em; }
+details.run dl { display: grid; grid-template-columns: max-content 1fr;
+                gap: .15em 1.2em; margin: 0; }
+details.run dt { font-weight: 600; color: #555; }
+details.run dd { margin: 0; font-family: ui-monospace, monospace; font-size: .92em; }
+code { background: #eef; padding: 0 .25em; border-radius: 3px; }
+"""
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("results", nargs="?", type=Path, default=RESULTS,
+                        help="directory of JSON runs (default: results/)")
+    results = parser.parse_args().results
+    runs = load_runs(results)
+    if not runs:
+        raise SystemExit(f"no JSON runs in {results}/")
+
+    figs = [
+        fig_bandwidth_boxes(runs, "downloadBandwidthPoints", "Download by transfer size"),
+        fig_bandwidth_boxes(runs, "uploadBandwidthPoints",   "Upload by transfer size"),
+        fig_latency_boxes(runs),
+    ]
+    graphs = [figs[0].to_html(include_plotlyjs="inline", full_html=False)]
+    graphs += [f.to_html(include_plotlyjs=False, full_html=False) for f in figs[1:]]
+
+    html_out = (
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<title>fireflare report</title>"
+        f"<style>{STYLE}</style></head><body>"
+        "<h1>fireflare</h1>"
+        "<p><a href='https://github.com/aochagavia/proxy-bench'>fireflare</a> drives "
+        "Firefox to run the "
+        "<a href='https://github.com/cloudflare/speedtest'>@cloudflare/speedtest</a> "
+        "library against a self-hosted speed test server under different "
+        "connection paths, both directly and through Firefox's in-browser IP "
+        "protection proxy (pointed at a self-hosted proxy), and records "
+        "throughput, latency, and jitter. Each run below is one measurement over "
+        "one path; its section explains how Firefox reached the proxy "
+        "(<a href='https://www.rfc-editor.org/rfc/rfc9113'>HTTP/2</a> vs "
+        "<a href='https://www.rfc-editor.org/rfc/rfc9114'>HTTP/3</a>), how the "
+        "proxy reached the origin "
+        "(<a href='https://www.rfc-editor.org/rfc/rfc9110#section-9.3.6'>CONNECT</a> "
+        "vs <a href='https://www.rfc-editor.org/rfc/rfc9298'>MASQUE connect-udp</a>), "
+        "and the HTTP version negotiated with the origin.</p>"
+        f"<h2>Connection paths compared ({len(runs)})</h2>" + run_sections(runs)
+        + "<hr>" + metrics_table(runs)
+        + "<p class='note'>Why some sizes/paths have no box below: (1) download "
+        "and upload measure different transfer-size sets (download 100 kB to "
+        "250 MB, upload 100 kB to 50 MB), so a size in one chart need not appear "
+        "in the other; (2) the speed test library caps the time spent per "
+        "transfer size and adaptively skips the larger sizes once its running "
+        "bandwidth estimate says they would exceed that budget, so slower paths "
+        "(most visibly MASQUE) collect no samples for the big sizes, and even "
+        "fast paths sometimes drop the very largest.</p>"
+        + "".join(graphs)
+        + "</body></html>"
+    )
+    report = results / "report.html"
+    report.write_text(html_out)
+    print(f"wrote {report}")
+
+
+if __name__ == "__main__":
+    main()

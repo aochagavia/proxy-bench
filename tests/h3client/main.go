@@ -38,9 +38,9 @@ import (
 
 var (
 	originURL   = flag.String("origin", "https://localhost:8443", "speed test server base URL")
-	originCA    = flag.String("cacert", "certs/speedtest-server.crt", "certificate (or CA) to trust for the origin")
+	originCA    = flag.String("cacert", "server/certs/speedtest-server.crt", "certificate (or CA) to trust for the origin")
 	proxyURL    = flag.String("proxy", "", "CONNECT-UDP proxy base URL, e.g. https://localhost:4433 (empty: connect directly)")
-	proxyCA     = flag.String("proxy-cacert", "certs/connect-proxy.crt", "certificate (or CA) to trust for the proxy")
+	proxyCA     = flag.String("proxy-cacert", "server/certs/connect-proxy.crt", "certificate (or CA) to trust for the proxy")
 	useCapsules = flag.Bool("capsules", false, "carry UDP payloads in DATAGRAM capsules instead of HTTP Datagrams")
 	rawDgrams   = flag.Bool("raw-datagrams", false, "use HTTP Datagrams without masque-go (sends the CONNECT-UDP request without "+
 		"waiting, so it can reach the proxy before the client's SETTINGS)")

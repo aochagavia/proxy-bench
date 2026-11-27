@@ -1,0 +1,8 @@
+/build/
+/third_party/
+/logs/
+/certs/
+/www/speedtest.js
+/www/speedtest.LICENSE
+# Written by the h2o build (cmake dtrace detection) into the directory make runs from.
+/.tmp.dprobes.h

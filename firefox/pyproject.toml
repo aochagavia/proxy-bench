@@ -1,0 +1,11 @@
+[project]
+name = "fireflare"
+version = "0.1.0"
+description = "Drive Firefox through @cloudflare/speedtest against the self-hosted server and proxy, for reproducible MASQUE benchmarks"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+requires-python = ">=3.11"
+dependencies = [
+    "plotly>=6.7.0",
+    "selenium>=4.43.0",
+]

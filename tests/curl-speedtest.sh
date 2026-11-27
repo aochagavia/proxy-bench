@@ -13,7 +13,7 @@ http=--http2 proxy=() quick=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --http1.1|--http2) http="$1" ;;
-        --proxy) proxy+=(--proxy "$2" --proxy-cacert certs/connect-proxy.crt); shift ;;
+        --proxy) proxy+=(--proxy "$2" --proxy-cacert server/certs/connect-proxy.crt); shift ;;
         --proxy-http2) proxy+=(--proxy-http2) ;;
         --quick) quick=1 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
@@ -38,7 +38,7 @@ for step in "${steps[@]}"; do
     read -r kind bytes count <<<"$step"
     for ((i = 0; i < count; i++)); do
         [ ${#args[@]} -gt 0 ] && args+=(--next)
-        args+=(-sS "$http" --cacert certs/speedtest-server.crt "${proxy[@]}" -o /dev/null -w "$kind $bytes $fmt")
+        args+=(-sS "$http" --cacert server/certs/speedtest-server.crt "${proxy[@]}" -o /dev/null -w "$kind $bytes $fmt")
         case "$kind" in
             latency) args+=("$origin/__down?during=idle&bytes=0") ;;
             down) args+=("$origin/__down?bytes=$bytes") ;;

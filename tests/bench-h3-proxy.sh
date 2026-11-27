@@ -11,7 +11,7 @@ for mode in direct datagrams; do
     case $mode in direct) args=();; datagrams) args=(-proxy https://localhost:4433);; esac
     for ((i = 1; i <= runs; i++)); do
         d0=$(drops) p0=$(cpu "$PP") s0=$(cpu "$SP") t0=$(date +%s%N)
-        build/h3client "${args[@]}" -get "$bytes" >/dev/null 2>&1 || echo "  (run failed)"
+        tests/build/h3client "${args[@]}" -get "$bytes" >/dev/null 2>&1 || echo "  (run failed)"
         t1=$(date +%s%N) p1=$(cpu "$PP") s1=$(cpu "$SP") d1=$(drops)
         awk -v m=$mode -v b="$bytes" -v ns=$((t1 - t0)) -v p=$((p1 - p0)) -v s=$((s1 - s0)) -v d=$((d1 - d0)) 'BEGIN {
             w = ns / 1e9; printf "%-9s %7.0f Mbit/s  proxy_cpu=%3.0f%%  server_cpu=%3.0f%%  udp_rcvbuf_drops=%d\n", m, b * 8 / w / 1e6, p / w, s / w, d }'
