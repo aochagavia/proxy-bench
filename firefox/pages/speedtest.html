@@ -8,7 +8,7 @@
 const params = new URLSearchParams(location.search);
 const h3 = params.has('h3');
 const debugMode = params.has('debug');
-// `api` (e.g. https://localhost4:8443) is the self-hosted speed test server
+// `api` (e.g. https://198.18.2.2:8443) is the self-hosted speed test server
 // (server/ in this repo), which also serves the library from its --docroot.
 const apiBase = params.get('api');
 

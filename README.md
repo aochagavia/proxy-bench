@@ -20,8 +20,9 @@ Each directory has its own README with the details.
 
 ```sh
 make                       # builds the server, the proxy and the test clients
+server/scripts/setup-addresses.sh   # adds the benchmark's 198.18.x.x addresses to lo (sudo; once per boot)
 SERVER_ARGS="--alt-svc" \
-  PROXY_ARGS="--allow 127.0.0.1:8443 --allow [::1]:8443 --allow 127.0.0.1:8080" \
+  PROXY_ARGS="--allow 198.18.2.2:8443 --allow 198.18.1.1:8080" \
   server/scripts/run-all.sh   # in a separate terminal; Ctrl-C stops both programs
 make test                  # protocol tests against the running programs
 cd firefox && uv run main.py --matrix && uv run report.py   # the Firefox benchmark

@@ -253,7 +253,7 @@ static void usage(const char *cmd, const bench_listen_opts_t *opts)
     fprintf(stderr,
             "  --allow ADDR:PORT    allow tunnels to this destination; may be repeated. ADDR is an IP address (optionally with\n"
             "                       /mask) matched against the resolved destination; PORT may be a range (a-b) or *.\n"
-            "                       IPv6 addresses must be bracketed. Default: 127.0.0.1:8443 and [::1]:8443\n"
+            "                       IPv6 addresses must be bracketed. Default: 198.18.2.2:8443 (the speed test server)\n"
             "  --no-access-log      do not log requests\n");
     exit(1);
 }
@@ -266,7 +266,7 @@ int main(int argc, char **argv)
      * A client's PMTUD doesn't help, as it only sizes the client's packets. 1452 fits a 1500-byte MTU over IPv6 as well as IPv4,
      * and is the most quic-go accepts (larger packets don't reach it at all). */
     bench_listen_opts_t opts = {
-        .name = "connect-proxy", .default_port = 4433, .cpu = -1, .enable_h3 = 1, .initial_udp_payload = 1452};
+        .name = "connect-proxy", .default_host = "198.18.1.2", .default_port = 4433, .cpu = -1, .enable_h3 = 1, .initial_udp_payload = 1452};
     const char *allow[MAX_ACL_ENTRIES];
     size_t num_allow = 0;
     int access_log = 1;
@@ -288,8 +288,7 @@ int main(int argc, char **argv)
         }
     }
     if (num_allow == 0) {
-        allow[num_allow++] = "127.0.0.1:8443";
-        allow[num_allow++] = "[::1]:8443";
+        allow[num_allow++] = "198.18.2.2:8443";
     }
 
     /* build the ACL: allow the listed destinations, deny everything else (h2o's default is deny as well) */

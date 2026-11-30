@@ -18,7 +18,7 @@ supported: over TCP, the TLS handshake fails unless the client offers `h2` via A
   - CONNECT-UDP (RFC 9298, `/.well-known/masque/udp/{host}/{port}/`) over HTTP/3, with UDP payloads carried as HTTP Datagrams
     (RFC 9297). The capsule fallback is deliberately not supported.
   - Destinations are restricted by an allowlist that is checked against resolved IP addresses. By default it only allows the
-    speed test server: `127.0.0.1:8443` and `[::1]:8443`.
+    speed test server: `198.18.2.2:8443`.
 
 Each program runs one event-loop thread, pinned to a single CPU.
 
@@ -38,10 +38,16 @@ make -C server   # clones h2o at a pinned commit, applies patches/, builds both 
 ## Run
 
 ```sh
+server/scripts/setup-addresses.sh   # once per boot, see below
 server/scripts/run-all.sh
 ```
 
-This starts both programs. It picks the two least-busy CPUs on different physical cores, pins one program to each, and logs to stdout and to `server/logs/{speedtest-server,connect-proxy}.log`.
+`setup-addresses.sh` adds the addresses the programs listen on by default to the loopback interface (with sudo):
+`198.18.1.2` for the proxy, `198.18.2.2` for the speed test server and `198.18.1.1` for the Firefox driver's test page.
+They're in 198.18.0.0/15, the range reserved for benchmarking (RFC 2544), because Firefox's IP protection never proxies
+loopback or private addresses. Traffic between them still goes over loopback. `--remove` takes them away again.
+
+`run-all.sh` starts both programs. It picks the two least-busy CPUs on different physical cores, pins one program to each, and logs to stdout and to `server/logs/{speedtest-server,connect-proxy}.log`.
 
 - `SERVER_CPU=…` / `PROXY_CPU=…` choose the CPUs explicitly.
 - `SERVER_ARGS=…` / `PROXY_ARGS=…` pass extra options (see `--help` on either binary).
@@ -53,12 +59,13 @@ Defaults:
 
 | | address | certificate |
 |---|---|---|
-| speed test server | `https://localhost:8443` (TCP + UDP, `127.0.0.1` and `[::1]`) | `certs/speedtest-server.crt` |
-| proxy | `https://localhost:4433` (TCP + UDP, `127.0.0.1` and `[::1]`) | `certs/connect-proxy.crt` |
+| speed test server | `https://198.18.2.2:8443` (TCP + UDP) | `certs/speedtest-server.crt` |
+| proxy | `https://198.18.1.2:4433` (TCP + UDP) | `certs/connect-proxy.crt` |
 
 Useful options:
 
-- `--listen HOST:PORT` (repeatable) changes the listen addresses.
+- `--listen HOST:PORT` (repeatable) changes the listen addresses. The certificates are also valid for `localhost`,
+  `127.0.0.1` and `::1`.
 - On the proxy, `--allow ADDR[/MASK]:PORT[-PORT]` (repeatable) replaces the allowlist.
 - On the server, `--alt-svc` advertises HTTP/3 via `Alt-Svc`.
 - `--quic-initial-udp-payload N` sets the size of the QUIC packets sent, which quicly only raises to the size of the client's

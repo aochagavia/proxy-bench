@@ -62,24 +62,20 @@ class Bench:
     """A self-hosted speed test server + proxy (see ../server) standing in
     for speed.cloudflare.com and the IP-protection (Fastly) proxy.
 
-    IP protection never proxies a loopback destination, nor any subresource of
-    a page whose host is loopback (`localhost`, `*.localhost`, 127/8, ::1; see
-    IPPProxyableRuleProvider). `localhost4` is in the stock /etc/hosts, resolves
-    to 127.0.0.1, and is not on that list, so both the speed test server and
-    the page use it. The page is therefore reached through the proxy too, and
-    the proxy's allowlist must include the page port.
+    IP protection never proxies a loopback or private destination. Everything
+    uses addresses in 198.18.0.0/15, the benchmarking range, which
+    ../server/scripts/setup-addresses.sh adds to the loopback interface. The
+    page is reached through the proxy too, so the proxy's allowlist must
+    include it.
     """
     server: str   # host:port of the speed test server (HTTPS, h2/h3)
     proxy: str    # host:port of the CONNECT / CONNECT-UDP proxy
+    page_host: str  # address the test page is served on
     page_port: int
 
     @property
     def api(self) -> str:
         return f"https://{self.server}"
-
-    @property
-    def page_host(self) -> str:
-        return self.server.rsplit(":", 1)[0]
 
     def serverlist(self, *, h3: bool) -> str:
         """IP protection server list (Remote Settings schema) holding just our
@@ -271,12 +267,12 @@ def build_driver(firefox: Path, geckodriver: Path,
     # that actually needs to talk to Mozilla services, including IP
     # protection. See remote/shared/RecommendedPreferences.sys.mjs.
     options.set_preference("remote.prefs.recommended", False)
-    # The page is served from a non-loopback name, so it needs no inclusions,
+    # The page is served from a non-loopback address, so it needs no inclusions,
     # and must not have any.
     options.set_preference("browser.ipProtection.inclusion.match_patterns", "[]")
-    # The server and proxy certificates are self-signed (and name `localhost`,
-    # not `localhost4`). Marionette's insecure-certs mode skips verification
-    # browser-wide, for the proxy hop as well as the origin.
+    # The server and proxy certificates are self-signed. Marionette's
+    # insecure-certs mode skips verification browser-wide, for the proxy hop as
+    # well as the origin.
     options.accept_insecure_certs = True
     # Firefox refuses HTTP/3 (closes the QUIC connection after the handshake)
     # to a server whose certificate chains to a root that isn't built in, which
@@ -324,7 +320,7 @@ class _PageHandler(BaseHTTPRequestHandler):
 def serve_page(bench: Bench,
                html: bytes = SPEEDTEST_HTML) -> tuple[ThreadingHTTPServer, str]:
     """Serve `html` (by default the speed test page) on every path."""
-    server = ThreadingHTTPServer(("127.0.0.1", bench.page_port), _PageHandler)
+    server = ThreadingHTTPServer((bench.page_host, bench.page_port), _PageHandler)
     server.page = html
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, f"http://{bench.page_host}:{bench.page_port}/"
@@ -864,26 +860,31 @@ def add_browser_args(parser: argparse.ArgumentParser) -> None:
              "on first run)",
     )
     parser.add_argument(
-        "--server", default="localhost4:8443", metavar="HOST:PORT",
+        "--server", default="198.18.2.2:8443", metavar="HOST:PORT",
         help="speed test server (default: %(default)s). The host "
-             "must resolve to the server but not be a loopback name or IP, "
-             "which IP protection never proxies",
+             "must not be a loopback or private name or IP, which IP "
+             "protection never proxies",
     )
     parser.add_argument(
-        "--proxy", default="localhost:4433", metavar="HOST:PORT",
+        "--proxy", default="198.18.1.2:4433", metavar="HOST:PORT",
         help="CONNECT / CONNECT-UDP proxy (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--page-host", default="198.18.1.1", metavar="ADDR",
+        help="address the test page is served on (default: %(default)s). "
+             "Like --server, it must not be loopback or private",
     )
     parser.add_argument(
         "--page-port", type=int, default=8080, metavar="PORT",
         help="port the test page is served on (default: "
              "%(default)s). The page goes through the proxy, so the proxy must "
-             "allow 127.0.0.1:PORT",
+             "allow PAGE_HOST:PORT",
     )
 
 
 def bench_from_args(args: argparse.Namespace) -> Bench:
     return Bench(server=args.server, proxy=args.proxy,
-                 page_port=args.page_port)
+                 page_host=args.page_host, page_port=args.page_port)
 
 
 def resolve_firefox(args: argparse.Namespace) -> Path:

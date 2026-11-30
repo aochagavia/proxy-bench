@@ -254,7 +254,7 @@ static void usage(const char *cmd, const bench_listen_opts_t *opts)
 
 int main(int argc, char **argv)
 {
-    bench_listen_opts_t opts = {.name = "speedtest-server", .default_port = 8443, .cpu = -1, .enable_h3 = 1};
+    bench_listen_opts_t opts = {.name = "speedtest-server", .default_host = "198.18.2.2", .default_port = 8443, .cpu = -1, .enable_h3 = 1};
     const char *docroot = NULL;
     int alt_svc = 0, access_log = 1;
 

@@ -52,11 +52,11 @@ the proxy on; runs without `--vpn` turn it off.
    ```
    make -C ../server && \
      SERVER_ARGS="--alt-svc" \
-     PROXY_ARGS="--allow 127.0.0.1:8443 --allow [::1]:8443 --allow 127.0.0.1:8080" \
+     PROXY_ARGS="--allow 198.18.2.2:8443 --allow 198.18.1.1:8080" \
      ../server/scripts/run-all.sh
    ```
 
-   `--alt-svc` lets the h3 configurations discover HTTP/3. The proxy's `--allow` list keeps the default destinations (the speed test server on 8443), and adds the port the test page is served on (8080), because the page is loaded through the proxy too.
+   `--alt-svc` lets the h3 configurations discover HTTP/3. The proxy's `--allow` list keeps the default destination (the speed test server, `198.18.2.2:8443`), and adds the test page (`198.18.1.1:8080`), because the page is loaded through the proxy too. The addresses must have been added with `../server/scripts/setup-addresses.sh` (once per boot).
 
 2. Run fireflare:
 
@@ -81,8 +81,8 @@ Output JSON files land in `results/<utc-timestamp>/` (or `--results-dir`), named
 
 How it works:
 
-- The speed test server is addressed as `localhost4:8443` (`--server`), and the test page is served at `http://localhost4:8080/` (`--page-port`). `localhost4` is in the stock `/etc/hosts` and resolves to 127.0.0.1. IP protection never proxies loopback names or IPs (`localhost`, `*.localhost`, 127/8, `::1`), or any subresource of a page on one, so neither can use those.
-- The proxy is `localhost:4433` (`--proxy`). It's configured through `browser.ipProtection.override.serverlist`, as MASQUE with a CONNECT fallback, or just CONNECT when HTTP/3 is disabled.
+- The speed test server is `198.18.2.2:8443` (`--server`), the proxy `198.18.1.2:4433` (`--proxy`), and the test page is served at `http://198.18.1.1:8080/` (`--page-host`, `--page-port`). IP protection never proxies loopback or private names and IPs. So everything uses 198.18.0.0/15, the range reserved for benchmarking (RFC 2544). `../server/scripts/setup-addresses.sh` adds the three addresses to the loopback interface, so the traffic still goes over loopback, as it would with 127.0.0.1.
+- The proxy It's configured through `browser.ipProtection.override.serverlist`, as MASQUE with a CONNECT fallback, or just CONNECT when HTTP/3 is disabled.
 - Alt-Svc is turned off for the non-h3 configurations, so they stay on TCP even though the server advertises HTTP/3. The h3 configurations prime Alt-Svc with one request, then drop all connections, so the speed test opens fresh HTTP/3 ones.
 - The self-signed certificates are accepted through WebDriver's insecure-certs mode. `network.http.http3.disable_when_third_party_roots_found` is turned off, otherwise Firefox refuses HTTP/3 to them.
 - The origin's HTTP version comes from Resource Timing's `nextHopProtocol`.
@@ -119,5 +119,5 @@ The argument is a `--matrix` configuration, by number or label (`5` or `5-proxy-
 - `report.py`: renders a results directory (by default the latest `results/<utc-timestamp>/`) as `report.html` inside it.
 - `compare.py`: compares two result directories, config by config.
 - `mozconfig.release`: the mozconfig for the default local Firefox build.
-- `pages/`: the pages Firefox loads. `speedtest.html` runs the speed test, `probe.html` the probe. Both are served by the driver itself on `localhost4:8080`.
+- `pages/`: the pages Firefox loads. `speedtest.html` runs the speed test, `probe.html` the probe. Both are served by the driver itself on `198.18.1.1:8080`.
 - `results/`: run results, one directory per run. Not checked in.

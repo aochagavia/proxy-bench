@@ -168,7 +168,7 @@ void bench_setup_signals(void)
 void bench_print_listen_usage(const bench_listen_opts_t *opts)
 {
     fprintf(stderr, "  --listen HOST:PORT   address to listen on, TCP (HTTP/2) and UDP (HTTP/3); may be repeated.\n"
-                    "                       IPv6 addresses must be bracketed. Default: 127.0.0.1 and [::1] on the default port\n"
+                    "                       IPv6 addresses must be bracketed. Default: %s:%u\n"
                     "  --cert FILE          PEM certificate\n"
                     "  --key FILE           PEM private key\n"
                     "  --cpu N              pin the process to CPU N (default: don't pin)\n"
@@ -177,7 +177,7 @@ void bench_print_listen_usage(const bench_listen_opts_t *opts)
                     "                       size of the QUIC packets to send, unless the client's Initial packets are larger\n"
                     "                       (1200-1472, default: %u). quicly does no path MTU discovery, so this is final.\n"
                     "                       quic-go clients drop packets above 1452 bytes\n",
-            opts->initial_udp_payload != 0 ? opts->initial_udp_payload : 1280);
+            opts->default_host, opts->default_port, opts->initial_udp_payload != 0 ? opts->initial_udp_payload : 1280);
 }
 
 static void parse_hostport(const char *arg, const char **host, unsigned short *port)
@@ -408,7 +408,8 @@ static int open_tcp_listener(const char *host, unsigned short port)
     setsockopt(fd, IPPROTO_TCP, TCP_FASTOPEN, &qlen, sizeof(qlen));
 #endif
     if (bind(fd, ai->ai_addr, ai->ai_addrlen) != 0 || listen(fd, SOMAXCONN) != 0)
-        fatal("failed to listen on TCP %s:%u: %s", host, port, strerror(errno));
+        fatal("failed to listen on TCP %s:%u: %s%s", host, port, strerror(errno),
+              errno == EADDRNOTAVAIL ? " (the default addresses are added by server/scripts/setup-addresses.sh)" : "");
     freeaddrinfo(ai);
     return fd;
 }
@@ -473,11 +474,9 @@ void bench_start_listeners(h2o_context_t *ctx, h2o_globalconf_t *globalconf, con
     if (opts.cert_file == NULL || opts.key_file == NULL)
         fatal("--cert and --key are required");
     if (opts.num_listen == 0) {
-        opts.listen[0].host = "127.0.0.1";
+        opts.listen[0].host = opts.default_host;
         opts.listen[0].port = opts.default_port;
-        opts.listen[1].host = "::1";
-        opts.listen[1].port = opts.default_port;
-        opts.num_listen = 2;
+        opts.num_listen = 1;
     }
 
     accept_ctx.ctx = ctx;

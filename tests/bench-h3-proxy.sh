@@ -8,7 +8,7 @@ PP=$(pgrep -f '^build/connect-proxy') SP=$(pgrep -f '^build/speedtest-server')
 cpu() { awk '{print $14+$15}' "/proc/$1/stat"; }
 drops() { awk '/^Udp: [0-9]/{d=$6} END{print d}' /proc/net/snmp | { read -r v4; v6=$(awk '/^Udp6RcvbufErrors/{print $2}' /proc/net/snmp6); echo $((v4 + v6)); }; }
 for mode in direct datagrams; do
-    case $mode in direct) args=();; datagrams) args=(-proxy https://localhost:4433);; esac
+    case $mode in direct) args=();; datagrams) args=(-proxy https://198.18.1.2:4433);; esac
     for ((i = 1; i <= runs; i++)); do
         d0=$(drops) p0=$(cpu "$PP") s0=$(cpu "$SP") t0=$(date +%s%N)
         tests/build/h3client "${args[@]}" -get "$bytes" >/dev/null 2>&1 || echo "  (run failed)"

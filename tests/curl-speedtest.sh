@@ -2,14 +2,14 @@
 # Replays the request sequence of the @cloudflare/speedtest client with curl over HTTP/2, reusing one connection like a browser
 # does.
 #
-#   tests/curl-speedtest.sh [--proxy https://localhost:4433] [--quick]   (the proxy is also spoken to over HTTP/2)
+#   tests/curl-speedtest.sh [--proxy https://198.18.1.2:4433] [--quick]   (the proxy is also spoken to over HTTP/2)
 #
 # Checks that every response is a 200 with the expected body size, and prints per-request timings.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-origin="${ORIGIN:-https://localhost:8443}"
+origin="${ORIGIN:-https://198.18.2.2:8443}"
 http=--http2 proxy=() quick=0
 while [ $# -gt 0 ]; do
     case "$1" in
