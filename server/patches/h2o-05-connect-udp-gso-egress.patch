@@ -1,0 +1,161 @@
+diff --git a/lib/handler/connect.c b/lib/handler/connect.c
+index a410ac1..060b909 100644
+--- a/lib/handler/connect.c
++++ b/lib/handler/connect.c
+@@ -20,6 +20,8 @@
+  * IN THE SOFTWARE.
+  */
+ #include <limits.h>
++#include <netinet/in.h>
++#include <netinet/udp.h>
+ #include "h2o/hostinfo.h"
+ #include "h2o/memory.h"
+ #include "h2o/socket.h"
+@@ -50,6 +52,10 @@ struct st_connect_handler_t {
+ /* maximum number of UDP packets read from the origin per socket event, when forwarding as HTTP Datagrams; must not exceed the size
+  * of quicly's DATAGRAM frame queue (see `datagram_frame_payloads` in quicly), as excess payloads are dropped silently */
+ #define UDP_MAX_READS_PER_EVENT 16
++/* proxy-bench: maximum number of UDP packets coalesced into one GSO send towards the origin (the kernel allows up to 64 segments and
++ * 64KB per send) */
++#define UDP_EGRESS_MAX_SEGMENTS 32
++#define UDP_EGRESS_MAX_SEGMENT_SIZE 1500
+ #define UDP_CHUNK_OVERHEAD 10 /* sufficient space to hold DATAGRAM capsule header (RFC 9297) and context ID of zero (RFC 9298) */
+ 
+ struct st_server_address_t {
+@@ -125,6 +131,16 @@ struct st_connect_generator_t {
+             struct {
+                 h2o_buffer_t *buf; /* for datagram fragments */
+                 h2o_timer_t delayed;
++                /**
++                 * proxy-bench: UDP packets waiting to be sent to the origin. They are coalesced into one sendmsg with UDP_SEGMENT
++                 * (GSO), which is flushed from a zero-delay timer, i.e. once the packets received by the current event loop
++                 * iteration have been processed. All segments have `segsize` bytes, except possibly the last one.
++                 */
++                struct {
++                    uint8_t *buf; /* UDP_EGRESS_MAX_SEGMENTS * UDP_EGRESS_MAX_SEGMENT_SIZE bytes, allocated on first use */
++                    size_t len, count, segsize;
++                    h2o_timer_t flush;
++                } batch;
+             } egress;
+             struct {
+                 char buf[UDP_CHUNK_OVERHEAD + 1500];
+@@ -267,9 +283,14 @@ static void stop_eyeballs(struct st_connect_generator_t *self)
+     }
+ }
+ 
++static void udp_flush_egress(struct st_connect_generator_t *self);
++
+ static void dispose_generator(struct st_connect_generator_t *self)
+ {
+     stop_eyeballs(self);
++    /* proxy-bench: send the UDP packets still batched, while the socket is open */
++    if (!self->is_tcp)
++        udp_flush_egress(self);
+     if (self->sock != NULL) {
+         h2o_socket_close(self->sock);
+         self->sock = NULL;
+@@ -284,6 +305,9 @@ static void dispose_generator(struct st_connect_generator_t *self)
+         if (self->udp.egress.buf != NULL)
+             h2o_buffer_dispose(&self->udp.egress.buf);
+         h2o_timer_unlink(&self->udp.egress.delayed);
++        h2o_timer_unlink(&self->udp.egress.batch.flush);
++        free(self->udp.egress.batch.buf);
++        self->udp.egress.batch.buf = NULL;
+     }
+     h2o_timer_unlink(&self->timeout);
+ }
+@@ -292,6 +316,10 @@ static int close_socket(struct st_connect_generator_t *self)
+ {
+     int send_inflight = !h2o_socket_is_reading(self->sock);
+ 
++    /* proxy-bench: send the UDP packets still batched, while the socket is open */
++    if (!self->is_tcp)
++        udp_flush_egress(self);
++
+     if (self->is_tcp)
+         self->tcp.recvbuf_detached = self->sock->input;
+     h2o_buffer_init(&self->sock->input, &h2o_socket_buffer_prototype);
+@@ -764,8 +792,74 @@ static void udp_write_core(struct st_connect_generator_t *self, h2o_iovec_t data
+         return;
+ 
+     H2O_PROBE_REQUEST(CONNECT_UDP_WRITE, self->src_req, end - src);
+-    while (send(h2o_socket_get_fd(self->sock), src, end - src, 0) == -1 && errno == EINTR)
++
++    /* proxy-bench: rather than calling send(2) for every packet (which, at ~170K packets per second, keeps the proxy's CPU busy in
++     * the kernel, capping upload throughput), batch the packets and send them with GSO; see `udp_flush_egress` */
++    size_t len = end - src;
++    if (len == 0 || len > UDP_EGRESS_MAX_SEGMENT_SIZE) {
++        /* not suitable for GSO (an empty segment cannot be expressed); send as is, preserving order */
++        udp_flush_egress(self);
++        while (send(h2o_socket_get_fd(self->sock), src, len, 0) == -1 && errno == EINTR)
++            ;
++        return;
++    }
++    if (self->udp.egress.batch.buf == NULL)
++        self->udp.egress.batch.buf = h2o_mem_alloc(UDP_EGRESS_MAX_SEGMENTS * UDP_EGRESS_MAX_SEGMENT_SIZE);
++    /* GSO requires all segments to be of the same size, except for the last one, which can be shorter */
++    if (self->udp.egress.batch.count != 0 && (len > self->udp.egress.batch.segsize ||
++                                              self->udp.egress.batch.len != self->udp.egress.batch.count * self->udp.egress.batch.segsize))
++        udp_flush_egress(self);
++    if (self->udp.egress.batch.count == 0)
++        self->udp.egress.batch.segsize = len;
++    memcpy(self->udp.egress.batch.buf + self->udp.egress.batch.len, src, len);
++    self->udp.egress.batch.len += len;
++    ++self->udp.egress.batch.count;
++    if (self->udp.egress.batch.count == UDP_EGRESS_MAX_SEGMENTS) {
++        udp_flush_egress(self);
++    } else if (!h2o_timer_is_linked(&self->udp.egress.batch.flush)) {
++        h2o_timer_link(get_loop(self), 0, &self->udp.egress.batch.flush);
++    }
++}
++
++/* proxy-bench: sends the batched UDP packets to the origin with one sendmsg, using UDP_SEGMENT (GSO). GSO is required: if the kernel
++ * refuses it, we abort rather than silently falling back to a slower path. */
++static void udp_flush_egress(struct st_connect_generator_t *self)
++{
++    if (h2o_timer_is_linked(&self->udp.egress.batch.flush))
++        h2o_timer_unlink(&self->udp.egress.batch.flush);
++    if (self->udp.egress.batch.count == 0)
++        return;
++
++    struct iovec vec = {.iov_base = self->udp.egress.batch.buf, .iov_len = self->udp.egress.batch.len};
++    uint16_t segsize = (uint16_t)self->udp.egress.batch.segsize;
++    self->udp.egress.batch.len = 0;
++    self->udp.egress.batch.count = 0;
++    if (self->sock == NULL)
++        return;
++
++    union {
++        struct cmsghdr hdr;
++        char buf[CMSG_SPACE(sizeof(uint16_t))];
++    } cmsgbuf = {};
++    struct msghdr msg = {.msg_iov = &vec, .msg_iovlen = 1, .msg_control = cmsgbuf.buf, .msg_controllen = sizeof(cmsgbuf.buf)};
++    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
++    cmsg->cmsg_level = SOL_UDP;
++    cmsg->cmsg_type = UDP_SEGMENT;
++    cmsg->cmsg_len = CMSG_LEN(sizeof(segsize));
++    memcpy(CMSG_DATA(cmsg), &segsize, sizeof(segsize));
++
++    ssize_t ret;
++    while ((ret = sendmsg(h2o_socket_get_fd(self->sock), &msg, 0)) == -1 && errno == EINTR)
+         ;
++    /* Other errors (e.g. EAGAIN, ECONNREFUSED) drop the packets, as send(2) failures always have. */
++    if (ret == -1 && (errno == EIO || errno == EINVAL || errno == EOPNOTSUPP))
++        h2o_fatal("UDP GSO (UDP_SEGMENT) is not supported by the kernel or the egress device: %s", strerror(errno));
++}
++
++static void udp_flush_egress_cb(h2o_timer_t *timer)
++{
++    struct st_connect_generator_t *self = H2O_STRUCT_FROM_MEMBER(struct st_connect_generator_t, udp.egress.batch.flush, timer);
++    udp_flush_egress(self);
+ }
+ 
+ static void udp_write_stream_complete_delayed(h2o_timer_t *_timer)
+@@ -1050,6 +1144,7 @@ static int on_req_core(struct st_connect_handler_t *handler, h2o_req_t *req, h2o
+     } else {
+         h2o_buffer_init(&self->udp.egress.buf, &h2o_socket_buffer_prototype);
+         self->udp.egress.delayed = (h2o_timer_t){.cb = udp_write_stream_complete_delayed};
++        self->udp.egress.batch.flush = (h2o_timer_t){.cb = udp_flush_egress_cb};
+         self->udp.is_draft03 = is_masque_draft03;
+     }
+     h2o_timer_link(get_loop(self), handler->config.connect_timeout, &self->timeout);

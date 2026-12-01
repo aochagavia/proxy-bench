@@ -82,3 +82,4 @@ We have a bunch of patches on top of h2o:
     call, instead of discarding them. It also gains `quicly_num_pending_datagram_frames()`.
   - h2o's HTTP/3 send loop sends up to 8 batches per call while DATAGRAM frames remain queued, so they don't pile up in quicly's
     fixed-size queue (beyond which they are dropped).
+- `patches/h2o-05-connect-udp-gso-egress.patch` enables GSO in the proxy.
