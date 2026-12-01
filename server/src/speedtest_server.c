@@ -274,9 +274,6 @@ int main(int argc, char **argv)
     bench_setup_signals();
     bench_pin_cpu(opts.name, opts.cpu);
     memset(download_chunk, '0', sizeof(download_chunk)); /* the real service responds with ASCII zeros as well */
-    /* Schedule all HTTP/3 responses as incremental, so that latency probes are not held back by concurrent downloads (see
-     * patches/h2o-05-h3-incremental-priority.patch). Only this server does that: the proxy keeps h2o's default scheduling. */
-    h2o_http3_server_force_incremental = 1;
 
     h2o_globalconf_t config;
     h2o_config_init(&config);

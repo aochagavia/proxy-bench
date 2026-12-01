@@ -12,9 +12,6 @@ The speed test server exposes an API compatible with the [`@cloudflare/speedtest
 - `GET /__down?bytes=N` returns N bytes of `0`s.
 - `POST /__up?bytes=N` streams the request body and discards it.
 - `POST /__results` accepts the final results the client posts.
-- Note that HTTP/3 responses are all scheduled as incremental (RFC 9218), whatever the client asks for, so that latency probes
-  share the connection with concurrent downloads instead of waiting for them to finish (see
-  `patches/h2o-05-h3-incremental-priority.patch`).
 
 Main features of the proxy server:
 
@@ -85,6 +82,3 @@ We have a bunch of patches on top of h2o:
     call, instead of discarding them. It also gains `quicly_num_pending_datagram_frames()`.
   - h2o's HTTP/3 send loop sends up to 8 batches per call while DATAGRAM frames remain queued, so they don't pile up in quicly's
     fixed-size queue (beyond which they are dropped).
-- `patches/h2o-05-h3-incremental-priority.patch` adds `h2o_http3_server_force_incremental`. When set (the speed test server sets
-  it), every HTTP/3 response is scheduled as incremental (RFC 9218), whatever the client asked for. Streams of the same urgency
-  then share the connection round-robin, so latency probes don't wait for a concurrent download to finish.
