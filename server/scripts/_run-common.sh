@@ -17,11 +17,8 @@ if [ -z "${CPU:-}" ]; then
 fi
 
 # When netsim is up (../netsim), run in the program's namespace: as root to enter it, then as the calling user again.
-# sudo resets the environment, so the BENCH_* switches are passed on explicitly.
 in_netns=()
 if [ -e "/run/netns/$netns" ]; then
-    mapfile -t bench_env < <(env | grep '^BENCH_' || true)
-    in_netns=(sudo ip netns exec "$netns" setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups
-              env "${bench_env[@]}")
+    in_netns=(sudo ip netns exec "$netns" setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups)
     echo "running $prog in network namespace $netns" >&2
 fi

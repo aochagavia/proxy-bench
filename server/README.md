@@ -11,14 +11,19 @@ supported: over TCP, the TLS handshake fails unless the client offers `h2` via A
   - `POST /__results` accepts the final results the client posts.
   - API responses carry the relevant headers for the client: CORS, `Timing-Allow-Origin` and
     `Server-Timing: cfRequestDuration;dur=…`.
+  - API responses also advertise HTTP/3 via `Alt-Svc`.
   - `--docroot www` serves [`www/index.html`](www/index.html), a page that runs the real client against the server, for browser runs. Static files carry
     `Access-Control-Allow-Origin: *`, so pages on other origins can import `www/speedtest.js`.
+  - HTTP/3 responses are all scheduled as incremental (RFC 9218), whatever the client asks for, so that latency probes
+    share the connection with concurrent downloads instead of waiting for them to finish (see
+    `patches/h2o-05-h3-incremental-priority.patch`).
 - **`connect-proxy`** handles tunnels only:
   - HTTP CONNECT (TCP) over HTTP/2 and HTTP/3.
   - CONNECT-UDP (RFC 9298, `/.well-known/masque/udp/{host}/{port}/`) over HTTP/3, with UDP payloads carried as HTTP Datagrams
     (RFC 9297). The capsule fallback is deliberately not supported.
-  - Destinations are restricted by an allowlist that is checked against resolved IP addresses. By default it only allows the
-    speed test server: `198.18.2.2:8443`.
+  - Destinations are restricted by an allowlist that is checked against resolved IP addresses. It allows the speed test
+    server (`198.18.2.2:8443`) and the page the Firefox driver serves (`198.18.1.1:8080`), which Firefox loads through the
+    proxy too. To change it, edit `allowed_destinations` in `src/connect_proxy.c`.
 
 Each program runs one event-loop thread, pinned to a single CPU.
 
@@ -33,7 +38,7 @@ make -C server   # clones h2o at a pinned commit, applies patches/, builds both 
                  # generates certs/ and downloads the npm speedtest client into www/
 ```
 
-`make` at the repo root does this too, and also builds the test clients (see [../tests](../tests)).
+`make` at the repo root does this too.
 
 ## Run
 
@@ -44,45 +49,34 @@ server/scripts/run-all.sh
 
 The programs listen on addresses that [netsim](../netsim) sets up: `198.18.2.2` for the speed test server and `198.18.1.2`
 for the proxy, each in its own network namespace (`pb-server`, `pb-proxy`). When those namespaces exist, the run scripts
-start each program in its namespace, through sudo and then back as the calling user, passing on the `BENCH_*` variables.
+start each program in its namespace, through sudo and then back as the calling user.
 
 `run-all.sh` starts both programs. It picks the two least-busy CPUs on different physical cores, pins one program to each, and logs to stdout and to `server/logs/{speedtest-server,connect-proxy}.log`.
 
-- `SERVER_CPU=…` / `PROXY_CPU=…` choose the CPUs explicitly.
-- `SERVER_ARGS=…` / `PROXY_ARGS=…` pass extra options (see `--help` on either binary).
 - `server/scripts/run-speedtest-server.sh` and `server/scripts/run-connect-proxy.sh` start one program each. They avoid the core used by the
-  other one if it is already running.
+  other one if it is already running. `CPU=N` picks the CPU instead.
 - `server/scripts/pick-cpus.sh N` prints the N least-busy CPUs.
 
-Defaults:
+The addresses, ports and certificates are fixed (the certificates are only valid for the addresses):
 
 | | address | certificate |
 |---|---|---|
 | speed test server | `https://198.18.2.2:8443` (TCP + UDP) | `certs/speedtest-server.crt` |
 | proxy | `https://198.18.1.2:4433` (TCP + UDP) | `certs/connect-proxy.crt` |
 
-Useful options:
-
-- `--listen HOST:PORT` (repeatable) changes the listen addresses. The certificates are also valid for `localhost`,
-  `127.0.0.1` and `::1`.
-- On the proxy, `--allow ADDR[/MASK]:PORT[-PORT]` (repeatable) replaces the allowlist.
-- On the server, `--alt-svc` advertises HTTP/3 via `Alt-Svc`.
-- `--quic-initial-udp-payload N` sets the size of the QUIC packets sent, which quicly only raises to the size of the client's
-  Initial packets (it does no path MTU discovery). The proxy defaults to 1452 bytes instead of quicly's 1280.
-- To use other hostnames or IPs, regenerate the certificates, e.g.
-  `EXTRA_SANS="DNS:speedtest.test,IP:10.0.0.2" server/scripts/gen-cert.sh speedtest-server`.
-
-Debug switches (environment variables): `BENCH_NO_GSO=1` disables UDP GSO for HTTP/3, and `BENCH_NO_FUSION=1` uses OpenSSL's
-AES-GCM instead of picotls' faster "fusion" engine for QUIC.
+The proxy sends QUIC packets of 1452 bytes rather than quicly's default 1280, which quicly only raises to the size of the
+client's Initial packets (it does no path MTU discovery). Tunneled QUIC packets wouldn't fit in its datagrams otherwise; see
+the comment in `src/connect_proxy.c`. On x86-64 CPUs with AVX2/VAES, QUIC uses picotls' "fusion" AES-GCM engine, which
+is faster than OpenSSL's.
 
 ## Logs
 
 The proxy logs the moment each tunnel is established, then a request line and a `tunnel-closed` line when it ends:
 
 ```
-… [connect-proxy] tunnel-established conn=5 client=[::1]:46828 HTTP/2 CONNECT target=localhost:8443 setup_ms=0.704 proxy_status="h2o; next-hop="::1""
-… [connect-proxy] tunnel-established conn=1 client=127.0.0.1:58454 HTTP/3 CONNECT-UDP target=/.well-known/masque/udp/localhost/8443/ udp_payload=datagrams setup_ms=1.593 …
-… [connect-proxy] request HTTP/3 127.0.0.1 "CONNECT localhost:4433 /.well-known/masque/udp/localhost/8443/" status=200 req_body=0 resp_body=0 …
+… [connect-proxy] tunnel-established conn=5 client=198.18.1.1:46828 HTTP/2 CONNECT target=198.18.2.2:8443 setup_ms=0.704 proxy_status="h2o; next-hop="198.18.2.2""
+… [connect-proxy] tunnel-established conn=1 client=198.18.1.1:58454 HTTP/3 CONNECT-UDP target=/.well-known/masque/udp/198.18.2.2/8443/ udp_payload=datagrams setup_ms=1.593 …
+… [connect-proxy] request HTTP/3 198.18.1.1 "CONNECT 198.18.1.2:4433 /.well-known/masque/udp/198.18.2.2/8443/" status=200 req_body=0 resp_body=0 …
 … [connect-proxy] tunnel-closed conn=1 … duration_s=1.139 datagrams_in=27926 (21173692 bytes) datagrams_out=25538 (20902157 bytes)
 ```
 
@@ -97,7 +91,7 @@ The proxy logs the moment each tunnel is established, then a request line and a 
 The server logs one line per request when it completes, including the HTTP version:
 
 ```
-… [speedtest-server] request HTTP/3 127.0.0.1 "GET /__down?bytes=100000000&measId=h3client" status=200 req_body=0 resp_body=100000000 duration=0.385
+… [speedtest-server] request HTTP/3 198.18.1.1 "GET /__down?bytes=100000000&measId=4180914843164543" status=200 req_body=0 resp_body=100000000 duration=0.385
 ```
 
 ## Implementation notes

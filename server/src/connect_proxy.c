@@ -6,7 +6,8 @@
  *     Datagrams (RFC 9297). The capsule fallback (DATAGRAM capsules on the request stream, the only option over HTTP/2) is
  *     deliberately not supported: such requests are refused with 400
  *
- * Destinations are restricted by an allowlist (h2o's CONNECT ACL, matched against resolved addresses). The moment a tunnel is
+ * Destinations are restricted by an allowlist (h2o's CONNECT ACL, matched against resolved addresses): the speed test server, and
+ * the page fireflare (../firefox) serves, which Firefox also loads through the proxy. The moment a tunnel is
  * established, a log line is printed with the HTTP version, the tunnel type and (for UDP) whether HTTP Datagrams or capsules are
  * used. When the tunnel closes, h2o's access log line is printed (with capsule / stream byte counts), followed by a
  * "tunnel-closed" line (with HTTP Datagram counts, if any).
@@ -19,7 +20,15 @@
 #include "h2o/http3_server.h"
 #include "common.h"
 
-#define MAX_ACL_ENTRIES 64
+#define LISTEN_HOST "198.18.1.2"
+#define LISTEN_PORT 4433
+
+/* the destinations tunnels may go to (addresses set up by netsim/netsim.py); everything else is refused */
+static const char *const allowed_destinations[] = {
+    "198.18.2.2:8443", /* speedtest-server */
+    "198.18.1.1:8080", /* the speed test page served by fireflare (../firefox/main.py) */
+};
+#define NUM_ALLOWED (sizeof(allowed_destinations) / sizeof(allowed_destinations[0]))
 
 enum tunnel_type { TUNNEL_TCP, TUNNEL_UDP };
 
@@ -246,15 +255,11 @@ static void register_observer(h2o_pathconf_t *pathconf)
     handler->supports_request_streaming = 1;
 }
 
-static void usage(const char *cmd, const bench_listen_opts_t *opts)
+static void usage(const char *cmd)
 {
-    fprintf(stderr, "Usage: %s [options]\n", cmd);
-    bench_print_listen_usage(opts);
-    fprintf(stderr,
-            "  --allow ADDR:PORT    allow tunnels to this destination; may be repeated. ADDR is an IP address (optionally with\n"
-            "                       /mask) matched against the resolved destination; PORT may be a range (a-b) or *.\n"
-            "                       IPv6 addresses must be bracketed. Default: 198.18.2.2:8443 (the speed test server)\n"
-            "  --no-access-log      do not log requests\n");
+    fprintf(stderr, "Usage: %s [options]\nListens on https://" LISTEN_HOST ":" H2O_TO_STR(LISTEN_PORT) " (TCP: HTTP/2, UDP: HTTP/3).\n",
+            cmd);
+    bench_print_common_usage();
     exit(1);
 }
 
@@ -263,51 +268,31 @@ int main(int argc, char **argv)
     /* CONNECT-UDP carries the origin's QUIC packets in DATAGRAM frames, so ours must be larger than the origin's by the framing
      * overhead. At quicly's default of 1280 bytes they aren't: a client whose Initial packets are below 1280 bytes (Firefox's
      * are) never receives a 1280-byte packet from a quicly origin, as quicly silently drops DATAGRAM payloads that don't fit.
-     * A client's PMTUD doesn't help, as it only sizes the client's packets. 1452 fits a 1500-byte MTU over IPv6 as well as IPv4,
-     * and is the most quic-go accepts (larger packets don't reach it at all). */
+     * A client's PMTUD doesn't help, as it only sizes the client's packets. 1452 fits a 1500-byte MTU over IPv6 as well as
+     * IPv4. */
     bench_listen_opts_t opts = {
-        .name = "connect-proxy", .default_host = "198.18.1.2", .default_port = 4433, .cpu = -1, .enable_h3 = 1, .initial_udp_payload = 1452};
-    const char *allow[MAX_ACL_ENTRIES];
-    size_t num_allow = 0;
-    int access_log = 1;
+        .name = "connect-proxy", .host = LISTEN_HOST, .port = LISTEN_PORT, .cpu = -1, .initial_udp_payload = 1452};
 
     bench_set_log_name(opts.name);
     for (int i = 1; i < argc; ++i) {
-        if (bench_parse_listen_opt(&opts, argc, argv, &i))
-            continue;
-        if (strcmp(argv[i], "--allow") == 0 && i + 1 < argc) {
-            if (num_allow == MAX_ACL_ENTRIES - 1) {
-                fprintf(stderr, "too many --allow entries\n");
-                exit(1);
-            }
-            allow[num_allow++] = argv[++i];
-        } else if (strcmp(argv[i], "--no-access-log") == 0) {
-            access_log = 0;
-        } else {
-            usage(argv[0], &opts);
-        }
-    }
-    if (num_allow == 0) {
-        allow[num_allow++] = "198.18.2.2:8443";
+        if (!bench_parse_common_opt(&opts, argc, argv, &i))
+            usage(argv[0]);
     }
 
     /* build the ACL: allow the listed destinations, deny everything else (h2o's default is deny as well) */
-    h2o_connect_acl_entry_t acl[MAX_ACL_ENTRIES];
-    for (size_t i = 0; i != num_allow; ++i) {
-        char buf[256];
-        snprintf(buf, sizeof(buf), "+%s", allow[i][0] == '+' ? allow[i] + 1 : allow[i]);
-        const char *err;
-        if ((err = h2o_connect_parse_acl(acl + i, buf)) != NULL) {
-            fprintf(stderr, "invalid --allow entry %s: %s\n", allow[i], err);
-            exit(1);
-        }
+    h2o_connect_acl_entry_t acl[NUM_ALLOWED + 1];
+    for (size_t i = 0; i != NUM_ALLOWED; ++i) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "+%s", allowed_destinations[i]);
+        const char *err = h2o_connect_parse_acl(acl + i, buf);
+        assert(err == NULL);
     }
-    h2o_connect_parse_acl(acl + num_allow, "-*");
+    h2o_connect_parse_acl(acl + NUM_ALLOWED, "-*");
 
     bench_setup_signals();
     bench_pin_cpu(opts.name, opts.cpu);
-    for (size_t i = 0; i != num_allow; ++i)
-        bench_log("allowing destination %s", allow[i]);
+    for (size_t i = 0; i != NUM_ALLOWED; ++i)
+        bench_log("allowing destination %s", allowed_destinations[i]);
 
     h2o_globalconf_t config;
     h2o_config_init(&config);
@@ -326,23 +311,20 @@ int main(int argc, char **argv)
     };
 
     /* request log: emitted when the request completes, i.e. when the tunnel closes (or after an error response) */
-    const char *log_fmt = access_log ? "request %H %h \"%m %V %U%q\" status=%s req_body=%{request-body-bytes}x resp_body=%b "
-                                       "duration=%{duration}x error=\"%{error}x\""
-                                     : NULL;
+    const char *log_fmt = "request %H %h \"%m %V %U%q\" status=%s req_body=%{request-body-bytes}x resp_body=%b "
+                          "duration=%{duration}x error=\"%{error}x\"";
 
     /* classic CONNECT (TCP) */
     h2o_pathconf_t *pathconf = h2o_config_register_path(hostconf, "/", 0);
     register_observer(pathconf);
-    h2o_connect_register(pathconf, &proxy_config, acl, num_allow + 1);
-    if (log_fmt != NULL)
-        bench_register_request_logger(pathconf, log_fmt);
+    h2o_connect_register(pathconf, &proxy_config, acl, NUM_ALLOWED + 1);
+    bench_register_request_logger(pathconf, log_fmt);
 
     /* CONNECT-UDP (RFC 9298) */
     pathconf = h2o_config_register_path(hostconf, "/.well-known/masque/udp", 0);
     register_observer(pathconf);
-    h2o_connect_udp_register(pathconf, &proxy_config, acl, num_allow + 1);
-    if (log_fmt != NULL)
-        bench_register_request_logger(pathconf, log_fmt);
+    h2o_connect_udp_register(pathconf, &proxy_config, acl, NUM_ALLOWED + 1);
+    bench_register_request_logger(pathconf, log_fmt);
 
     h2o_context_t ctx;
     h2o_context_init(&ctx, h2o_evloop_create(), &config);

@@ -12,6 +12,7 @@ import json
 import os
 import platform
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -19,7 +20,6 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,7 +28,7 @@ from selenium import webdriver
 from selenium.webdriver.firefox.options import Options
 from selenium.webdriver.firefox.service import Service
 
-from facts import expected_facts, run_facts, short_name
+from facts import CONFIGS, expected_facts, run_facts, short_name
 
 ROOT = Path(__file__).parent
 sys.path.insert(0, str(ROOT.parent / "netsim"))
@@ -59,48 +59,42 @@ GECKODRIVER_LATEST_API = (
 SPEEDTEST_HTML = (ROOT / "pages" / "speedtest.html").read_bytes()
 
 
-@dataclass(frozen=True)
-class Bench:
-    """A self-hosted speed test server + proxy (see ../server) standing in
-    for speed.cloudflare.com and the IP-protection (Fastly) proxy.
+# The speed test server and proxy (../server), standing in for
+# speed.cloudflare.com and the IP-protection (Fastly) proxy, and the address
+# the test page is served on.
+#
+# IP protection never proxies a loopback or private destination, so everything
+# uses addresses in 198.18.0.0/15, the benchmarking range, which
+# ../netsim/netsim.py sets up, with the server and proxy in network namespaces.
+# The page is reached through the proxy too, so the proxy's allowlist includes
+# it (see ../server/src/connect_proxy.c).
+SERVER_PORT = 8443
+PROXY_PORT = 4433
+PAGE_PORT = 8080
+API = f"https://{netsim.SERVER}:{SERVER_PORT}"
 
-    IP protection never proxies a loopback or private destination. Everything
-    uses addresses in 198.18.0.0/15, the benchmarking range, which
-    ../netsim/netsim.py sets up, with the server and proxy in network
-    namespaces. The page is reached through the proxy too, so the proxy's
-    allowlist must include it.
-    """
-    server: str   # host:port of the speed test server (HTTPS, h2/h3)
-    proxy: str    # host:port of the CONNECT / CONNECT-UDP proxy
-    page_host: str  # address the test page is served on
-    page_port: int
 
-    @property
-    def api(self) -> str:
-        return f"https://{self.server}"
-
-    def serverlist(self, *, h3: bool) -> str:
-        """IP protection server list (Remote Settings schema) holding just our
-        proxy, for browser.ipProtection.override.serverlist. The first protocol
-        is the primary proxyInfo and the rest are its failover chain. MASQUE
-        (HTTP/3: CONNECT for TCP, connect-udp for QUIC) is offered only when
-        HTTP/3 is enabled, otherwise the hop is a plain HTTP/2 CONNECT."""
-        host, port = self.proxy.rsplit(":", 1)
-        port = int(port)
-        protocols = [{"name": "connect", "host": host, "port": port,
-                      "scheme": "https"}]
-        if h3:
-            protocols.insert(0, {
-                "name": "masque", "host": host, "port": port,
-                "templateString":
-                    "/.well-known/masque/udp/{target_host}/{target_port}/",
-            })
-        return json.dumps([{
-            "name": "proxy-bench", "code": "REC",
-            "cities": [{"name": "local", "code": "local", "servers": [
-                {"hostname": host, "port": port, "protocols": protocols},
-            ]}],
-        }])
+def serverlist(*, h3: bool) -> str:
+    """IP protection server list (Remote Settings schema) holding just our
+    proxy, for browser.ipProtection.override.serverlist. The first protocol
+    is the primary proxyInfo and the rest are its failover chain. MASQUE
+    (HTTP/3: CONNECT for TCP, connect-udp for QUIC) is offered only when
+    HTTP/3 is enabled, otherwise the hop is a plain HTTP/2 CONNECT."""
+    host, port = netsim.PROXY, PROXY_PORT
+    protocols = [{"name": "connect", "host": host, "port": port,
+                  "scheme": "https"}]
+    if h3:
+        protocols.insert(0, {
+            "name": "masque", "host": host, "port": port,
+            "templateString":
+                "/.well-known/masque/udp/{target_host}/{target_port}/",
+        })
+    return json.dumps([{
+        "name": "proxy-bench", "code": "REC",
+        "cities": [{"name": "local", "code": "local", "servers": [
+            {"hostname": host, "port": port, "protocols": protocols},
+        ]}],
+    }])
 
 
 def http_version_short(v: str | None) -> str:
@@ -248,7 +242,7 @@ def scrub_profile_test_stubs() -> None:
 def forget_prefs(names) -> None:
     """Remove `names` from the profile's prefs.js (Firefox must not be
     running). Prefs set at launch are saved there when Firefox exits, so
-    without this, a one-off pref (e.g. probe.py --pref ...enable_qlog=true)
+    without this, a one-off pref (e.g. loaded_latency.py --pref ...enable_qlog=true)
     would stay on for every later run in the profile."""
     prefs = PROFILE / "prefs.js"
     names = set(names)
@@ -263,11 +257,11 @@ def forget_prefs(names) -> None:
 
 def build_driver(firefox: Path, geckodriver: Path,
                  extra_prefs: dict | None = None,
-                 headless: bool = False) -> webdriver.Firefox:
+                 headless: bool = True) -> webdriver.Firefox:
     options = Options()
     options.binary_location = str(firefox)
-    # Headed by default so progress is visible during local development;
-    # `--headless` for machines without a display (e.g. a server over SSH).
+    # Headless by default, so runs don't put windows on the screen and work
+    # on machines without a display; `--headed` to watch a run.
     if headless:
         options.add_argument("-headless")
     # Persist the Firefox profile under ./profile/ so state (prefs, caches,
@@ -303,6 +297,12 @@ def build_driver(firefox: Path, geckodriver: Path,
     # The egress location picks a country from the server list; ours only has
     # the recommended one.
     options.set_preference("browser.ipProtection.egressLocation", "")
+    # New Tab's sponsored shortcuts fetch an Oblivious HTTP config from
+    # Mozilla's gateway at startup, even if no New Tab is opened. That's
+    # background traffic during the measurements (direct on direct runs,
+    # refused by the proxy's allowlist on VPN runs), so turn them off.
+    options.set_preference(
+        "browser.newtabpage.activity-stream.showSponsoredTopSites", False)
     # Caller-supplied prefs applied at launch (e.g. network.http.http3.enable),
     # so they take effect before any connection rather than mid-session.
     for key, value in (extra_prefs or {}).items():
@@ -335,13 +335,12 @@ class _PageHandler(BaseHTTPRequestHandler):
         pass
 
 
-def serve_page(bench: Bench,
-               html: bytes = SPEEDTEST_HTML) -> tuple[ThreadingHTTPServer, str]:
+def serve_page(html: bytes = SPEEDTEST_HTML) -> tuple[ThreadingHTTPServer, str]:
     """Serve `html` (by default the speed test page) on every path."""
-    server = ThreadingHTTPServer((bench.page_host, bench.page_port), _PageHandler)
+    server = ThreadingHTTPServer((netsim.FIREFOX, PAGE_PORT), _PageHandler)
     server.page = html
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server, f"http://{bench.page_host}:{bench.page_port}/"
+    return server, f"http://{netsim.FIREFOX}:{PAGE_PORT}/"
 
 
 def set_ip_protection(driver: webdriver.Firefox, enabled: bool) -> None:
@@ -605,7 +604,7 @@ def prime_h3_altsvc(driver: webdriver.Firefox, url: str) -> None:
     MASQUE proxy.
 
     The server has no HTTPS RR, so the only h3 signal is Alt-Svc on a
-    reconnect (the server must run with --alt-svc). A single page load would
+    reconnect (which the server always sends). A single page load would
     open one h2 connection (or CONNECT tunnel), learn Alt-Svc, then reuse that
     h2 connection for the whole test. So we first prime: fetch the origin once
     (h2) to store its h3 Alt-Svc mapping, then drop all connections and clear
@@ -710,7 +709,7 @@ def save_result(result: dict, *, debug: bool, label: str | None = None) -> Path:
 def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
              h3: bool, debug: bool, disable_h3: bool = False,
              label: str | None = None, profile: bool = False,
-             headless: bool = False, bench: Bench,
+             headless: bool = True,
              extra_prefs: dict | None = None) -> dict:
     """Run a single speed test in its own Firefox session and save the result.
     Returns the result dict (with the negotiated proxy hop + origin protocol,
@@ -729,7 +728,7 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
     qs.append(f"desc={urllib.parse.quote(expected)}")
     if label:
         qs.append(f"label={urllib.parse.quote(label)}")
-    qs.append(f"api={urllib.parse.quote(bench.api)}")
+    qs.append(f"api={urllib.parse.quote(API)}")
     url = base_url + "?" + "&".join(qs)
     scrub_profile_test_stubs()
     # Set the h3 pref at launch (before any connection) so the proxy comes up on
@@ -739,7 +738,7 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
     prefs = {
         "network.http.http3.enable": not disable_h3,
         "browser.ipProtection.override.serverlist":
-            bench.serverlist(h3=not disable_h3),
+            serverlist(h3=not disable_h3),
         # The server advertises h3 on the same host the non-h3 configs use
         # (there's no separate h3-only endpoint), and the profile remembers
         # Alt-Svc mappings across runs. So honor Alt-Svc only on runs meant to
@@ -747,10 +746,10 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
         # which doesn't use Alt-Svc.
         "network.http.altsvc.enabled": h3,
         # qlog writes every packet to $TMPDIR (GBs per matrix run) and costs
-        # throughput, so it's off unless asked for (probe.py --pref).
+        # throughput, so it's off unless asked for (loaded_latency.py --pref).
         "network.http.http3.enable_qlog": False,
     }
-    # Caller-supplied prefs (e.g. probe.py --pref) go last, so they win.
+    # Caller-supplied prefs (e.g. loaded_latency.py --pref) go last, so they win.
     prefs.update(extra_prefs or {})
     driver = build_driver(firefox, geckodriver, extra_prefs=prefs,
                           headless=headless)
@@ -785,7 +784,8 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
         forget_prefs((extra_prefs or {}).keys())
     if label:
         result["config"] = label
-    result["bench"] = {"server": bench.server, "proxy": bench.proxy}
+    result["bench"] = {"server": f"{netsim.SERVER}:{SERVER_PORT}",
+                       "proxy": f"{netsim.PROXY}:{PROXY_PORT}"}
     # Read after the run, so a scenario changed mid-run shows up as a mismatch
     # against the one printed at startup rather than going unnoticed.
     result["netsim"] = netsim.active()
@@ -798,42 +798,30 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
     return result
 
 
-# The comparison matrix. The proxy transport follows the inner automatically: a
-# TCP inner (normal endpoint) tunnels via h3 CONNECT, a QUIC inner (h3 endpoint,
-# primed) via h3 connect-udp/MASQUE. Protocols are confirmed from each result at runtime.
-MATRIX = [
-    # label, run_once kwargs, skip_reason
-    ("1-direct-h1h2",    dict(vpn=False, h3=False), None),
-    ("2-direct-h3",      dict(vpn=False, h3=True),  None),
-    ("3-proxy-h2connect", dict(vpn=True, h3=False, disable_h3=True), None),
-    ("4-proxy-h3connect", dict(vpn=True, h3=False), None),
-    ("5-proxy-h3masque",  dict(vpn=True, h3=True),  None),
-]
-
-
-def run_matrix(firefox: Path, geckodriver: Path, *, debug: bool,
-               profile: bool = False, headless: bool = False,
-               bench: Bench) -> None:
-    server, base_url = serve_page(bench)
+def run_matrix(firefox: Path, geckodriver: Path, configs: list[str], *,
+               debug: bool, profile: bool = False,
+               headless: bool = True) -> None:
+    """Run each of `configs` (names in facts.CONFIGS) once, in order. The
+    proxy transport follows the origin's protocol: a TCP origin connection is
+    tunneled with CONNECT, a QUIC one (h3, primed) with connect-udp/MASQUE.
+    The path each run took is confirmed from its result."""
+    server, base_url = serve_page()
     summary = []
     try:
-        for i, (label, kwargs, skip_reason) in enumerate(MATRIX, start=1):
-            print(f"\n===== matrix {i}/{len(MATRIX)}: "
+        for i, label in enumerate(configs, start=1):
+            kwargs = CONFIGS[label]
+            print(f"\n===== config {i}/{len(configs)}: "
                   f"{short_name(expected_facts(**kwargs))} ({label}) =====")
-            if skip_reason:
-                print(f"SKIP {label}: {skip_reason}")
-                summary.append((label, "skipped", skip_reason))
-                continue
             # run_once -> set_ip_protection/collect_results sys.exit on a failed
             # run; VPN start in particular hits a transient "pass-unavailable"
             # when toggled rapidly. Retry a few times, and never let one config
-            # abort the rest of the matrix.
+            # abort the rest.
             result = None
             for attempt in range(1, 4):
                 try:
                     result = run_once(firefox, geckodriver, base_url, debug=debug,
                                       label=label, profile=profile,
-                                      headless=headless, bench=bench, **kwargs)
+                                      headless=headless, **kwargs)
                     break
                 except SystemExit as e:
                     print(f"FAILED {label} (attempt {attempt}/3): {e}")
@@ -848,14 +836,14 @@ def run_matrix(firefox: Path, geckodriver: Path, *, debug: bool,
                             f"down={down / 1e6:.1f}Mbps up={up / 1e6:.1f}Mbps"))
     finally:
         server.shutdown()
-    print("\n===== matrix summary (confirmed at runtime) =====")
+    print("\n===== summary (confirmed at runtime) =====")
     for row in summary:
         print("  " + "  |  ".join(str(c) for c in row))
 
 
 def add_browser_args(parser: argparse.ArgumentParser) -> None:
-    """Options shared by main.py and probe.py: which Firefox and profile to
-    run, how, and where the speed test server and proxy are."""
+    """Options shared by main.py and loaded_latency.py: which Firefox and profile to
+    run, and how."""
     parser.add_argument(
         "--profile", action="store_true",
         help="capture a Firefox Profiler profile (Networking preset) during "
@@ -863,9 +851,8 @@ def add_browser_args(parser: argparse.ArgumentParser) -> None:
              "(load at profiler.firefox.com)",
     )
     parser.add_argument(
-        "--headless", action="store_true",
-        help="run Firefox without a window (for machines without a display, "
-             "e.g. a server over SSH)",
+        "--headed", dest="headless", action="store_false",
+        help="show the Firefox window, to watch a run (default: headless)",
     )
     which = parser.add_mutually_exclusive_group()
     which.add_argument(
@@ -879,44 +866,14 @@ def add_browser_args(parser: argparse.ArgumentParser) -> None:
              "instead of a local build, e.g. a try push's "
              "public/build/target.tar.xz Taskcluster artifact",
     )
-    parser.add_argument(
-        "--profile-dir", type=Path, metavar="DIR", default=PROFILE,
-        help="persistent Firefox profile to use (default: ./profile, created "
-             "on first run)",
-    )
-    parser.add_argument(
-        "--server", default="198.18.2.2:8443", metavar="HOST:PORT",
-        help="speed test server (default: %(default)s). The host "
-             "must not be a loopback or private name or IP, which IP "
-             "protection never proxies",
-    )
-    parser.add_argument(
-        "--proxy", default="198.18.1.2:4433", metavar="HOST:PORT",
-        help="CONNECT / CONNECT-UDP proxy (default: %(default)s)",
-    )
-    parser.add_argument(
-        "--page-host", default="198.18.1.1", metavar="ADDR",
-        help="address the test page is served on (default: %(default)s). "
-             "Like --server, it must not be loopback or private",
-    )
-    parser.add_argument(
-        "--page-port", type=int, default=8080, metavar="PORT",
-        help="port the test page is served on (default: "
-             "%(default)s). The page goes through the proxy, so the proxy must "
-             "allow PAGE_HOST:PORT",
-    )
 
 
-def bench_from_args(args: argparse.Namespace) -> Bench:
-    """The Bench the options describe. Also checks that the simulated network
-    (../netsim) is up, which the default addresses need, and says which
-    scenario is active."""
-    bench = Bench(server=args.server, proxy=args.proxy,
-                  page_host=args.page_host, page_port=args.page_port)
+def check_bench() -> None:
+    """Exit unless the simulated network (../netsim), which provides the
+    server, proxy and page addresses, is up, and the server and proxy are
+    running. Says which scenario is active."""
     state = netsim.active()
-    defaults = (args.server, args.proxy) == (
-        f"{netsim.SERVER}:8443", f"{netsim.PROXY}:4433")
-    if state is None and defaults:
+    if state is None:
         sys.exit("netsim is down, so the server and proxy addresses don't "
                  "exist. Bring it up with e.g.\n"
                  "  ../netsim/netsim.py apply none")
@@ -924,7 +881,13 @@ def bench_from_args(args: argparse.Namespace) -> Bench:
         sys.exit(f"netsim: {netsim.describe(state)}\n"
                  "Re-apply the scenario with ../netsim/netsim.py apply NAME")
     print(f"Network scenario: {netsim.describe(state)}")
-    return bench
+    for name, host, port in (("speed test server", netsim.SERVER, SERVER_PORT),
+                             ("proxy", netsim.PROXY, PROXY_PORT)):
+        try:
+            socket.create_connection((host, port), timeout=2).close()
+        except OSError as e:
+            sys.exit(f"the {name} doesn't answer on {host}:{port} ({e}). "
+                     "Start it with\n  ../server/scripts/run-all.sh")
 
 
 def resolve_firefox(args: argparse.Namespace) -> Path:
@@ -947,17 +910,12 @@ def resolve_firefox(args: argparse.Namespace) -> Path:
 
 
 def main() -> None:
-    global PROFILE, RESULTS
+    global RESULTS
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--h3", action="store_true",
-        help="reach the origin over HTTP/3 (learned via Alt-Svc, which the "
-             "run primes first)",
-    )
-    parser.add_argument(
-        "--vpn", action="store_true",
-        help="enable Firefox's IP protection, pointed at the local proxy, "
-             "before measuring (no sign-in needed, see the README)",
+        "configs", nargs="*", metavar="CONFIG",
+        help=f"configurations to run, in the order given: any of "
+             f"{', '.join(CONFIGS)} (default: all of them, in that order)",
     )
     parser.add_argument(
         "--debug", action="store_true",
@@ -965,15 +923,9 @@ def main() -> None:
              "end-to-end iteration fast; numbers are not meaningful",
     )
     parser.add_argument(
-        "--matrix", action="store_true",
-        help="run the full comparison matrix (direct h2, direct h3, VPN "
-             "h2-CONNECT, VPN h3-CONNECT, VPN h3-MASQUE), one result per "
-             "config",
-    )
-    parser.add_argument(
         "--repeat", type=int, default=1, metavar="N",
-        help="run N times (the whole matrix N times with --matrix, so the "
-             "configs interleave), one result JSON per run. Use 5 or more for "
+        help="run the configs N times, one after the other each time, so the "
+             "configs interleave; one result JSON per run. Use 5 or more for "
              "compare.py to tell real differences from noise",
     )
     parser.add_argument(
@@ -985,39 +937,28 @@ def main() -> None:
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be at least 1")
+    unknown = [c for c in args.configs if c not in CONFIGS]
+    if unknown:
+        parser.error(f"unknown config {', '.join(unknown)}, expected one of "
+                     f"{', '.join(CONFIGS)}")
+    configs = args.configs or list(CONFIGS)
 
     require_linux_x86_64()
-    PROFILE = args.profile_dir.resolve()
     RESULTS = (args.results_dir or RESULTS_ROOT / utc_timestamp()).resolve()
     CACHE.mkdir(exist_ok=True)
     RESULTS.mkdir(parents=True, exist_ok=True)
     PROFILE.mkdir(exist_ok=True)
 
-    bench = bench_from_args(args)
+    check_bench()
     firefox = resolve_firefox(args)
     geckodriver = ensure_geckodriver()
     print(f"Using {firefox_version(firefox)}")
 
-    def repeat_header(i: int) -> None:
+    for i in range(1, args.repeat + 1):
         if args.repeat > 1:
             print(f"\n########## repeat {i}/{args.repeat} ##########")
-
-    if args.matrix:
-        for i in range(1, args.repeat + 1):
-            repeat_header(i)
-            run_matrix(firefox, geckodriver, debug=args.debug,
-                       profile=args.profile, headless=args.headless, bench=bench)
-        return
-
-    server, base_url = serve_page(bench)
-    try:
-        for i in range(1, args.repeat + 1):
-            repeat_header(i)
-            run_once(firefox, geckodriver, base_url, vpn=args.vpn, h3=args.h3,
-                     debug=args.debug, profile=args.profile,
-                     headless=args.headless, bench=bench)
-    finally:
-        server.shutdown()
+        run_matrix(firefox, geckodriver, configs, debug=args.debug,
+                   profile=args.profile, headless=args.headless)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ BUILD := build
 CC    ?= cc
 
 CFLAGS  ?= -O2 -g
-CFLAGS  += -std=gnu11 -Wall -Wno-unused-function -pthread -DH2O_USE_LIBUV=0 -DBENCH_USE_FUSION=1 \
+CFLAGS  += -std=gnu11 -Wall -Wno-unused-function -pthread -DH2O_USE_LIBUV=0 \
            -I$(H2O_SRC)/include -I$(H2O_SRC)/deps/picotls/include -I$(H2O_SRC)/deps/quicly/include
 LDLIBS  := $(H2O_LIB) -lssl -lcrypto -lz -lzstd -lpthread -ldl -lm
 

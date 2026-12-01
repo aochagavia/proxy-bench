@@ -8,7 +8,8 @@
  *   OPTIONS *              CORS preflight
  *   GET  /...              static files from --docroot (e.g. a page embedding the speed test client), with CORS
  *
- * All API responses carry the CORS / Timing-Allow-Origin / Server-Timing headers the client relies on.
+ * All API responses carry the CORS / Timing-Allow-Origin / Server-Timing headers the client relies on, and Alt-Svc to advertise
+ * HTTP/3.
  */
 #include <errno.h>
 #include <inttypes.h>
@@ -17,14 +18,16 @@
 #include <string.h>
 #include <sys/stat.h>
 #include "h2o.h"
+#include "h2o/http3_server.h"
 #include "common.h"
 
 /* upper bound for ?bytes=, to keep a typo from streaming forever (Cloudflare's own limit is lower) */
 #define MAX_DOWNLOAD_BYTES (10ULL * 1000 * 1000 * 1000)
 #define DOWNLOAD_CHUNK_SIZE (256 * 1024)
+#define LISTEN_HOST "198.18.2.2"
+#define LISTEN_PORT 8443
 
 static char download_chunk[DOWNLOAD_CHUNK_SIZE];
-static const char *alt_svc_value = NULL;
 
 /* ---------------------------------------------------------------------------------------------------------------------------- */
 /* helpers */
@@ -38,8 +41,7 @@ static void add_common_headers(h2o_req_t *req)
                           H2O_STRLIT("server-timing, cf-meta-request-time"));
     h2o_add_header_by_str(pool, headers, H2O_STRLIT("timing-allow-origin"), 0, NULL, H2O_STRLIT("*"));
     h2o_add_header(pool, headers, H2O_TOKEN_CACHE_CONTROL, NULL, H2O_STRLIT("no-store, no-cache, no-transform"));
-    if (alt_svc_value != NULL)
-        h2o_add_header(pool, headers, H2O_TOKEN_ALT_SVC, NULL, alt_svc_value, strlen(alt_svc_value));
+    h2o_add_header(pool, headers, H2O_TOKEN_ALT_SVC, NULL, H2O_STRLIT("h3=\":" H2O_TO_STR(LISTEN_PORT) "\"; ma=86400"));
 
     /* Server-Timing: time spent processing the request so far, as Cloudflare does (the client subtracts it from TTFB) */
     double dur_ms = bench_ms_since(req->timestamps.request_begin_at);
@@ -242,45 +244,39 @@ static h2o_handler_t *register_handler(h2o_pathconf_t *pathconf, int (*on_req)(h
     return handler;
 }
 
-static void usage(const char *cmd, const bench_listen_opts_t *opts)
+static void usage(const char *cmd)
 {
-    fprintf(stderr, "Usage: %s [options]\n", cmd);
-    bench_print_listen_usage(opts);
-    fprintf(stderr, "  --docroot DIR        serve static files from DIR at / (optional)\n"
-                    "  --alt-svc            advertise HTTP/3 via the Alt-Svc response header\n"
-                    "  --no-access-log      do not log requests\n");
+    fprintf(stderr, "Usage: %s [options]\nListens on https://" LISTEN_HOST ":" H2O_TO_STR(LISTEN_PORT) " (TCP: HTTP/2, UDP: HTTP/3).\n",
+            cmd);
+    bench_print_common_usage();
+    fprintf(stderr, "  --docroot DIR        serve static files from DIR at / (required)\n");
     exit(1);
 }
 
 int main(int argc, char **argv)
 {
-    bench_listen_opts_t opts = {.name = "speedtest-server", .default_host = "198.18.2.2", .default_port = 8443, .cpu = -1, .enable_h3 = 1};
+    bench_listen_opts_t opts = {.name = "speedtest-server", .host = LISTEN_HOST, .port = LISTEN_PORT, .cpu = -1};
     const char *docroot = NULL;
-    int alt_svc = 0, access_log = 1;
 
     bench_set_log_name(opts.name);
     for (int i = 1; i < argc; ++i) {
-        if (bench_parse_listen_opt(&opts, argc, argv, &i))
+        if (bench_parse_common_opt(&opts, argc, argv, &i))
             continue;
         if (strcmp(argv[i], "--docroot") == 0 && i + 1 < argc) {
             docroot = argv[++i];
-        } else if (strcmp(argv[i], "--alt-svc") == 0) {
-            alt_svc = 1;
-        } else if (strcmp(argv[i], "--no-access-log") == 0) {
-            access_log = 0;
         } else {
-            usage(argv[0], &opts);
+            usage(argv[0]);
         }
     }
+    if (docroot == NULL)
+        usage(argv[0]);
 
     bench_setup_signals();
     bench_pin_cpu(opts.name, opts.cpu);
     memset(download_chunk, '0', sizeof(download_chunk)); /* the real service responds with ASCII zeros as well */
-    if (alt_svc && opts.enable_h3) {
-        char *v = malloc(64);
-        snprintf(v, 64, "h3=\":%u\"; ma=86400", opts.num_listen != 0 ? opts.listen[0].port : opts.default_port);
-        alt_svc_value = v;
-    }
+    /* Schedule all HTTP/3 responses as incremental, so that latency probes are not held back by concurrent downloads (see
+     * patches/h2o-05-h3-incremental-priority.patch). Only this server does that: the proxy keeps h2o's default scheduling. */
+    h2o_http3_server_force_incremental = 1;
 
     h2o_globalconf_t config;
     h2o_config_init(&config);
@@ -289,9 +285,8 @@ int main(int argc, char **argv)
     h2o_hostconf_t *hostconf = h2o_config_register_host(&config, h2o_iovec_init(H2O_STRLIT("default")), 65535);
 
     /* request log: one line per request, emitted when the response completes */
-    const char *log_fmt = access_log ? "request %H %h \"%m %U%q\" status=%s req_body=%{request-body-bytes}x resp_body=%b "
-                                       "duration=%{duration}x"
-                                     : NULL;
+    const char *log_fmt =
+        "request %H %h \"%m %U%q\" status=%s req_body=%{request-body-bytes}x resp_body=%b duration=%{duration}x";
 
     struct {
         const char *path;
@@ -306,31 +301,27 @@ int main(int argc, char **argv)
         h2o_pathconf_t *pathconf = h2o_config_register_path(hostconf, routes[i].path, 0);
         register_handler(pathconf, routes[i].on_req, routes[i].streaming);
         register_handler(pathconf, on_req_cors_preflight, 0);
-        if (log_fmt != NULL)
-            bench_register_request_logger(pathconf, log_fmt);
+        bench_register_request_logger(pathconf, log_fmt);
     }
     {
         h2o_pathconf_t *pathconf = h2o_config_register_path(hostconf, "/", 0);
         register_handler(pathconf, on_req_cors_preflight, 0);
-        if (docroot != NULL) {
-            struct stat st;
-            if (stat(docroot, &st) != 0 || !S_ISDIR(st.st_mode)) {
-                fprintf(stderr, "--docroot %s is not a directory\n", docroot);
-                exit(1);
-            }
-            /* CORS on static files, so a page served from another origin can import the speed test client from here
-             * (module scripts are always fetched in CORS mode) */
-            static h2o_iovec_t acao_name = {H2O_STRLIT("access-control-allow-origin")};
-            static h2o_headers_command_arg_t acao_arg = {&acao_name, {H2O_STRLIT("*")}};
-            static h2o_headers_command_t static_headers[] = {
-                {H2O_HEADERS_CMD_SET, &acao_arg, 1, H2O_HEADERS_CMD_WHEN_FINAL},
-                {H2O_HEADERS_CMD_NULL},
-            };
-            h2o_headers_register(pathconf, static_headers);
-            h2o_file_register(pathconf, docroot, NULL, NULL, 0);
+        struct stat st;
+        if (stat(docroot, &st) != 0 || !S_ISDIR(st.st_mode)) {
+            fprintf(stderr, "--docroot %s is not a directory\n", docroot);
+            exit(1);
         }
-        if (log_fmt != NULL)
-            bench_register_request_logger(pathconf, log_fmt);
+        /* CORS on static files, so a page served from another origin can import the speed test client from here (module
+         * scripts are always fetched in CORS mode) */
+        static h2o_iovec_t acao_name = {H2O_STRLIT("access-control-allow-origin")};
+        static h2o_headers_command_arg_t acao_arg = {&acao_name, {H2O_STRLIT("*")}};
+        static h2o_headers_command_t static_headers[] = {
+            {H2O_HEADERS_CMD_SET, &acao_arg, 1, H2O_HEADERS_CMD_WHEN_FINAL},
+            {H2O_HEADERS_CMD_NULL},
+        };
+        h2o_headers_register(pathconf, static_headers);
+        h2o_file_register(pathconf, docroot, NULL, NULL, 0);
+        bench_register_request_logger(pathconf, log_fmt);
     }
 
     h2o_context_t ctx;

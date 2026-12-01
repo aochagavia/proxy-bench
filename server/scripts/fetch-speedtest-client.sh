@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Downloads the @cloudflare/speedtest client from npm into www/ (served by speedtest-server --docroot www).
 set -euo pipefail
-version="${SPEEDTEST_VERSION:-1.17.0}"
+version=1.17.0
 root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT

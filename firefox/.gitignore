@@ -3,9 +3,8 @@ __pycache__/
 *.pyc
 # Downloaded Firefox builds and geckodriver.
 /.cache/
-# Persistent Firefox profiles (signed in, for --vpn).
+# The persistent Firefox profile
 /profile/
-/profile-*/
 # Run results (results/<utc-timestamp>/, one per main.py run, and
-# results/probe-<utc-timestamp>/ for probe.py).
+# results/loaded-latency-<utc-timestamp>/ for loaded_latency.py).
 /results/

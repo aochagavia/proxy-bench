@@ -10,7 +10,7 @@ Two ways in:
     report says what actually happened rather than what was asked for.
   - `expected_facts` predicts them from the flags `run_once` was called with,
     for the console header and the browser window while a run is in flight.
-    A prediction, so callers should mark it as one; the matrix summary prints
+    A prediction, so callers should mark it as one; the run summary prints
     the `run_facts` version once the numbers are in.
 """
 
@@ -18,6 +18,25 @@ from __future__ import annotations
 
 # The server does not support HTTP/1.1 (see server/README.md).
 NON_H3_ORIGIN = "HTTP/2"
+
+# The configurations a run can measure, in the order they are run and shown.
+# The values are the arguments main.run_once (and expected_facts below) take:
+# `vpn` turns on IP protection, `h3` reaches the origin over HTTP/3 (via
+# Alt-Svc), and `disable_h3` turns HTTP/3 off entirely, which drops the hop
+# to the proxy to HTTP/2.
+CONFIGS = {
+    "direct-h2":       dict(vpn=False, h3=False),
+    "direct-h3":       dict(vpn=False, h3=True),
+    "proxy-h2connect": dict(vpn=True, h3=False, disable_h3=True),
+    "proxy-h3connect": dict(vpn=True, h3=False),
+    "proxy-h3masque":  dict(vpn=True, h3=True),
+}
+
+def config_order(config: str) -> tuple[int, str]:
+    """Sort key putting configs in CONFIGS order, and any others (e.g.
+    loaded_latency.py runs with a --tag) after them."""
+    names = list(CONFIGS)
+    return (names.index(config) if config in names else len(names), config)
 
 
 def pretty_http(v: str | None) -> str:

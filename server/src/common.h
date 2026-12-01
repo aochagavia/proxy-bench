@@ -10,21 +10,13 @@
 #include "h2o.h"
 #include "h2o/http3_server.h"
 
-#define BENCH_MAX_LISTEN 8
-
 typedef struct {
-    const char *name; /* program name, used in log lines */
-    struct {
-        const char *host;
-        unsigned short port;
-    } listen[BENCH_MAX_LISTEN]; /* addresses to listen on, each on TCP and UDP */
-    size_t num_listen;
-    const char *default_host;    /* used when no --listen is given (set up by netsim/netsim.py) */
-    unsigned short default_port; /* used when no --listen is given */
+    const char *name;    /* program name, used in log lines */
+    const char *host;    /* address to listen on, TCP and UDP (set up by netsim/netsim.py) */
+    unsigned short port;
     const char *cert_file; /* PEM certificate */
     const char *key_file;  /* PEM private key */
     int cpu;               /* CPU to pin to, -1 = don't pin */
-    int enable_h3;         /* listen for HTTP/3 on UDP */
     /* QUIC packet size to send before anything is known about the path, 0 = quicly's default (1280). quicly does no PMTUD: it
      * only raises this to the size of the client's largest Initial packet, and never above it later on. */
     unsigned initial_udp_payload;
@@ -48,7 +40,7 @@ void bench_set_log_name(const char *name);
 void bench_register_request_logger(h2o_pathconf_t *pathconf, const char *fmt);
 
 /**
- * Sets up TLS (TCP + QUIC) and starts the TCP and UDP listeners for the given context. Must be called after `h2o_context_init`.
+ * Sets up TLS (TCP + QUIC) and starts the TCP (HTTP/2) and UDP (HTTP/3) listeners for the given context. Must be called after `h2o_context_init`.
  */
 void bench_start_listeners(h2o_context_t *ctx, h2o_globalconf_t *globalconf, const bench_listen_opts_t *opts);
 
@@ -63,10 +55,11 @@ const char *bench_http_version(int version);
 const char *bench_peer_addr(h2o_conn_t *conn, char *buf, size_t bufsz);
 
 /**
- * Parses common CLI options. Returns 1 if the option at argv[*i] was consumed (advancing *i if it took an argument), 0 otherwise.
+ * Parses the options shared by both programs (--cert, --key, --cpu). Returns 1 if the option at argv[*i] was consumed (advancing
+ * *i past its argument), 0 otherwise.
  */
-int bench_parse_listen_opt(bench_listen_opts_t *opts, int argc, char **argv, int *i);
-void bench_print_listen_usage(const bench_listen_opts_t *opts);
+int bench_parse_common_opt(bench_listen_opts_t *opts, int argc, char **argv, int *i);
+void bench_print_common_usage(void);
 
 /**
  * Milliseconds elapsed since `since`.

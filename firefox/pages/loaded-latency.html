@@ -1,13 +1,13 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><title>fireflare probe</title></head>
+<html><head><meta charset="utf-8"><title>fireflare loaded-latency probe</title></head>
 <body><pre id="log">probe running...</pre>
 <script type="module">
-// Loaded-latency probe (see probe.py): run one large transfer at a time and,
+// Loaded-latency probe (see loaded_latency.py): run one large transfer at a time and,
 // while it runs, send a ping (a zero-byte download) every CFG.interval ms.
 // Records each ping's send time and Resource Timing, so a run shows whether
 // latency under load builds up gradually (a queue) or comes as one long stall.
 //
-// CFG is filled in by probe.py: mode ('download' | 'upload'), bytes, rounds,
+// CFG is filled in by loaded_latency.py: mode ('download' | 'upload'), bytes, rounds,
 // interval and delay (ms before the first ping), pingPriority ('' or a fetch()
 // priority, e.g. 'high').
 const CFG = __CFG__;

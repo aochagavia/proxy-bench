@@ -17,9 +17,7 @@
 #include <openssl/ssl.h>
 #include "picotls.h"
 #include "picotls/openssl.h"
-#if BENCH_USE_FUSION
 #include "picotls/fusion.h"
-#endif
 #include "quicly.h"
 #include "quicly/defaults.h"
 #include "h2o.h"
@@ -165,74 +163,33 @@ void bench_setup_signals(void)
 /* ---------------------------------------------------------------------------------------------------------------------------- */
 /* CLI */
 
-void bench_print_listen_usage(const bench_listen_opts_t *opts)
+void bench_print_common_usage(void)
 {
-    fprintf(stderr, "  --listen HOST:PORT   address to listen on, TCP (HTTP/2) and UDP (HTTP/3); may be repeated.\n"
-                    "                       IPv6 addresses must be bracketed. Default: %s:%u\n"
-                    "  --cert FILE          PEM certificate\n"
-                    "  --key FILE           PEM private key\n"
-                    "  --cpu N              pin the process to CPU N (default: don't pin)\n"
-                    "  --no-h3              do not listen for HTTP/3\n"
-                    "  --quic-initial-udp-payload N\n"
-                    "                       size of the QUIC packets to send, unless the client's Initial packets are larger\n"
-                    "                       (1200-1472, default: %u). quicly does no path MTU discovery, so this is final.\n"
-                    "                       quic-go clients drop packets above 1452 bytes\n",
-            opts->default_host, opts->default_port, opts->initial_udp_payload != 0 ? opts->initial_udp_payload : 1280);
+    fprintf(stderr, "  --cert FILE          PEM certificate (required)\n"
+                    "  --key FILE           PEM private key (required)\n"
+                    "  --cpu N              pin the process to CPU N (default: don't pin)\n");
 }
 
-static void parse_hostport(const char *arg, const char **host, unsigned short *port)
-{
-    const char *colon = strrchr(arg, ':');
-    if (colon == NULL)
-        fatal("invalid --listen value (expected HOST:PORT): %s", arg);
-    size_t hostlen = colon - arg;
-    char *h = strndup(arg, hostlen);
-    /* strip brackets around IPv6 literals */
-    if (hostlen >= 2 && h[0] == '[' && h[hostlen - 1] == ']') {
-        h[hostlen - 1] = '\0';
-        memmove(h, h + 1, hostlen - 1);
-    }
-    *host = h;
-    long p = strtol(colon + 1, NULL, 10);
-    if (p <= 0 || p > 65535)
-        fatal("invalid port in --listen: %s", arg);
-    *port = (unsigned short)p;
-}
-
-int bench_parse_listen_opt(bench_listen_opts_t *opts, int argc, char **argv, int *i)
+int bench_parse_common_opt(bench_listen_opts_t *opts, int argc, char **argv, int *i)
 {
     const char *arg = argv[*i];
-#define TAKE_ARG()                                                                                                                 \
-    ({                                                                                                                             \
-        if (*i + 1 >= argc)                                                                                                        \
-            fatal("option %s requires an argument", arg);                                                                          \
-        argv[++*i];                                                                                                                \
-    })
-    if (strcmp(arg, "--listen") == 0) {
-        if (opts->num_listen == BENCH_MAX_LISTEN)
-            fatal("too many --listen options");
-        parse_hostport(TAKE_ARG(), &opts->listen[opts->num_listen].host, &opts->listen[opts->num_listen].port);
-        ++opts->num_listen;
-    } else if (strcmp(arg, "--cert") == 0) {
-        opts->cert_file = TAKE_ARG();
+    const char **dest_str = NULL;
+    if (strcmp(arg, "--cert") == 0) {
+        dest_str = &opts->cert_file;
     } else if (strcmp(arg, "--key") == 0) {
-        opts->key_file = TAKE_ARG();
-    } else if (strcmp(arg, "--cpu") == 0) {
-        opts->cpu = atoi(TAKE_ARG());
-    } else if (strcmp(arg, "--no-h3") == 0) {
-        opts->enable_h3 = 0;
-    } else if (strcmp(arg, "--quic-initial-udp-payload") == 0) {
-        const char *v = TAKE_ARG();
-        long n = strtol(v, NULL, 10);
-        /* the upper bound is what fits h2o's send buffers (1500 bytes per packet, see h2o_http3_send) */
-        if (n < 1200 || n > 1472)
-            fatal("invalid --quic-initial-udp-payload (expected 1200-1472): %s", v);
-        opts->initial_udp_payload = (unsigned)n;
-    } else {
+        dest_str = &opts->key_file;
+    } else if (strcmp(arg, "--cpu") != 0) {
         return 0;
     }
+    if (*i + 1 >= argc)
+        fatal("option %s requires an argument", arg);
+    const char *value = argv[++*i];
+    if (dest_str != NULL) {
+        *dest_str = value;
+    } else {
+        opts->cpu = atoi(value);
+    }
     return 1;
-#undef TAKE_ARG
 }
 
 /* ---------------------------------------------------------------------------------------------------------------------------- */
@@ -323,10 +280,9 @@ static ptls_context_t *setup_picotls(const bench_listen_opts_t *opts)
     static ptls_openssl_sign_certificate_t sign_certificate;
     static ptls_cipher_suite_t *cipher_suites[4];
 
-#if BENCH_USE_FUSION
     /* AES-GCM via fusion is significantly faster than OpenSSL for QUIC packet protection; this is what h2o's standalone server uses
      * as well */
-    if (ptls_fusion_is_supported_by_cpu() && getenv("BENCH_NO_FUSION") == NULL) {
+    if (ptls_fusion_is_supported_by_cpu()) {
         static ptls_cipher_suite_t aes128 = {PTLS_CIPHER_SUITE_AES_128_GCM_SHA256, &ptls_fusion_aes128gcm, &ptls_openssl_sha256,
                                              PTLS_CIPHER_SUITE_NAME_AES_128_GCM_SHA256},
                                    aes256 = {PTLS_CIPHER_SUITE_AES_256_GCM_SHA384, &ptls_fusion_aes256gcm, &ptls_openssl_sha384,
@@ -335,9 +291,7 @@ static ptls_context_t *setup_picotls(const bench_listen_opts_t *opts)
         cipher_suites[1] = &aes256;
         cipher_suites[2] = &ptls_openssl_chacha20poly1305sha256;
         cipher_suites[3] = NULL;
-    } else
-#endif
-    {
+    } else {
         cipher_suites[0] = &ptls_openssl_aes128gcmsha256;
         cipher_suites[1] = &ptls_openssl_aes256gcmsha384;
         cipher_suites[2] = &ptls_openssl_chacha20poly1305sha256;
@@ -409,7 +363,7 @@ static int open_tcp_listener(const char *host, unsigned short port)
 #endif
     if (bind(fd, ai->ai_addr, ai->ai_addrlen) != 0 || listen(fd, SOMAXCONN) != 0)
         fatal("failed to listen on TCP %s:%u: %s%s", host, port, strerror(errno),
-              errno == EADDRNOTAVAIL ? " (the default addresses are set up by netsim/netsim.py apply)" : "");
+              errno == EADDRNOTAVAIL ? " (the address is set up by netsim/netsim.py apply)" : "");
     freeaddrinfo(ai);
     return fd;
 }
@@ -468,75 +422,53 @@ static h2o_quic_conn_t *on_quic_accept(h2o_quic_ctx_t *_ctx, quicly_address_t *d
     return &conn->super; /* may be &h2o_quic_accept_conn_decryption_failed, which the caller handles */
 }
 
-void bench_start_listeners(h2o_context_t *ctx, h2o_globalconf_t *globalconf, const bench_listen_opts_t *_opts)
+void bench_start_listeners(h2o_context_t *ctx, h2o_globalconf_t *globalconf, const bench_listen_opts_t *opts)
 {
-    bench_listen_opts_t opts = *_opts;
-    if (opts.cert_file == NULL || opts.key_file == NULL)
+    if (opts->cert_file == NULL || opts->key_file == NULL)
         fatal("--cert and --key are required");
-    if (opts.num_listen == 0) {
-        opts.listen[0].host = opts.default_host;
-        opts.listen[0].port = opts.default_port;
-        opts.num_listen = 1;
-    }
 
     accept_ctx.ctx = ctx;
     accept_ctx.hosts = globalconf->hosts;
-    accept_ctx.ssl_ctx = setup_openssl(&opts);
+    accept_ctx.ssl_ctx = setup_openssl(opts);
 
-    /* QUIC context, shared by all UDP listeners */
-    quicly_context_t *qctx = NULL;
-    if (opts.enable_h3) {
-        qctx = h2o_mem_alloc(sizeof(*qctx));
-        *qctx = quicly_spec_context;
-        if (opts.initial_udp_payload != 0)
-            qctx->initial_egress_max_udp_payload_size = (uint16_t)opts.initial_udp_payload;
-        /* Pace packets, rather than sending each congestion window as a burst when an ACK opens it. Without pacing, a
-         * 50 ms RTT path gives line-rate bursts and long silences, the bursts overflow the receive side at the end of slow
-         * start, and Reno spends the rest of the transfer growing back one packet per RTT (direct HTTP/3 downloads went
-         * from ~250 to ~800 Mbit/s with pacing). Congestion control stays quicly's default, Reno. egress[0] is the only
-         * egress profile in use (alt_egress_ratio is all zeros). */
-        qctx->egress[0].pacing = 1;
-        qctx->tls = setup_picotls(&opts);
-        uint8_t secret[PTLS_SHA256_DIGEST_SIZE];
-        ptls_openssl_random_bytes(secret, sizeof(secret));
-        ptls_cipher_algorithm_t *cid_cipher = &ptls_openssl_quiclb;
-#if BENCH_USE_FUSION
-        if (ptls_fusion_is_supported_by_cpu())
-            cid_cipher = &ptls_fusion_quiclb;
-#endif
-        qctx->cid_encryptor = quicly_new_default_cid_encryptor(cid_cipher, &ptls_openssl_aes128ecb, &ptls_openssl_sha256,
-                                                               ptls_iovec_init(secret, sizeof(secret)));
-        ptls_openssl_random_bytes(secret, sizeof(secret));
-        token_aead = ptls_aead_new(&ptls_openssl_aes128gcm, &ptls_openssl_sha256, 1, secret, "");
-        qctx->generate_resumption_token = &resumption_token_generator;
-        ptls_clear_memory(secret, sizeof(secret));
-        h2o_http3_server_amend_quicly_context(globalconf, qctx);
-    }
+    /* QUIC context */
+    quicly_context_t *qctx = h2o_mem_alloc(sizeof(*qctx));
+    *qctx = quicly_spec_context;
+    if (opts->initial_udp_payload != 0)
+        qctx->initial_egress_max_udp_payload_size = (uint16_t)opts->initial_udp_payload;
+    /* Pace packets, rather than sending each congestion window as a burst when an ACK opens it. Without pacing, a 50 ms RTT path
+     * gives line-rate bursts and long silences, the bursts overflow the receive side at the end of slow start, and Reno spends the
+     * rest of the transfer growing back one packet per RTT (direct HTTP/3 downloads went from ~250 to ~800 Mbit/s with pacing).
+     * Congestion control stays quicly's default, Reno. egress[0] is the only egress profile in use (alt_egress_ratio is all
+     * zeros). */
+    qctx->egress[0].pacing = 1;
+    qctx->tls = setup_picotls(opts);
+    uint8_t secret[PTLS_SHA256_DIGEST_SIZE];
+    ptls_openssl_random_bytes(secret, sizeof(secret));
+    ptls_cipher_algorithm_t *cid_cipher = ptls_fusion_is_supported_by_cpu() ? &ptls_fusion_quiclb : &ptls_openssl_quiclb;
+    qctx->cid_encryptor = quicly_new_default_cid_encryptor(cid_cipher, &ptls_openssl_aes128ecb, &ptls_openssl_sha256,
+                                                           ptls_iovec_init(secret, sizeof(secret)));
+    ptls_openssl_random_bytes(secret, sizeof(secret));
+    token_aead = ptls_aead_new(&ptls_openssl_aes128gcm, &ptls_openssl_sha256, 1, secret, "");
+    qctx->generate_resumption_token = &resumption_token_generator;
+    ptls_clear_memory(secret, sizeof(secret));
+    h2o_http3_server_amend_quicly_context(globalconf, qctx);
 
-    for (size_t i = 0; i != opts.num_listen; ++i) {
-        const char *host = opts.listen[i].host;
-        unsigned short port = opts.listen[i].port;
-        int v6 = strchr(host, ':') != NULL;
+    /* TCP: HTTP/2 over TLS (ALPN h2 only) */
+    int tcp_fd = open_tcp_listener(opts->host, opts->port);
+    h2o_socket_t *tcp_sock = h2o_evloop_socket_create(ctx->loop, tcp_fd, H2O_SOCKET_FLAG_DONT_READ);
+    h2o_socket_read_start(tcp_sock, on_tcp_accept);
+    bench_log("listening on https://%s:%u (TCP: HTTP/2)", opts->host, opts->port);
 
-        /* TCP: HTTP/2 over TLS (ALPN h2 only) */
-        int tcp_fd = open_tcp_listener(host, port);
-        h2o_socket_t *tcp_sock = h2o_evloop_socket_create(ctx->loop, tcp_fd, H2O_SOCKET_FLAG_DONT_READ);
-        h2o_socket_read_start(tcp_sock, on_tcp_accept);
-        bench_log("listening on https://%s%s%s:%u (TCP: HTTP/2)", v6 ? "[" : "", host, v6 ? "]" : "", port);
-
-        /* UDP: HTTP/3 */
-        if (qctx != NULL) {
-            h2o_http3_server_ctx_t *h3ctx = h2o_mem_alloc(sizeof(*h3ctx));
-            memset(h3ctx, 0, sizeof(*h3ctx));
-            int udp_fd = open_udp_listener(host, port);
-            h2o_socket_t *udp_sock = h2o_evloop_socket_create(ctx->loop, udp_fd, H2O_SOCKET_FLAG_DONT_READ);
-            int use_gso = globalconf->http3.use_gso && getenv("BENCH_NO_GSO") == NULL;
-            h2o_http3_server_init_context(ctx, &h3ctx->super, ctx->loop, udp_sock, NULL, qctx, &ctx->http3.next_cid,
-                                          on_quic_accept, NULL, use_gso);
-            h3ctx->accept_ctx = &accept_ctx;
-            h3ctx->send_retry = 0;
-            h3ctx->qpack.encoder_table_capacity = 4096;
-            bench_log("listening on https://%s%s%s:%u (UDP: HTTP/3)", v6 ? "[" : "", host, v6 ? "]" : "", port);
-        }
-    }
+    /* UDP: HTTP/3 */
+    h2o_http3_server_ctx_t *h3ctx = h2o_mem_alloc(sizeof(*h3ctx));
+    memset(h3ctx, 0, sizeof(*h3ctx));
+    int udp_fd = open_udp_listener(opts->host, opts->port);
+    h2o_socket_t *udp_sock = h2o_evloop_socket_create(ctx->loop, udp_fd, H2O_SOCKET_FLAG_DONT_READ);
+    h2o_http3_server_init_context(ctx, &h3ctx->super, ctx->loop, udp_sock, NULL, qctx, &ctx->http3.next_cid, on_quic_accept, NULL,
+                                  globalconf->http3.use_gso);
+    h3ctx->accept_ctx = &accept_ctx;
+    h3ctx->send_retry = 0;
+    h3ctx->qpack.encoder_table_capacity = 4096;
+    bench_log("listening on https://%s:%u (UDP: HTTP/3)", opts->host, opts->port);
 }

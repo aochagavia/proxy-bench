@@ -1,6 +1,6 @@
 """Loaded-latency probe: one large transfer at a time with a ping alongside.
 
-Runs probe.html against the self-hosted server (see the README):
+Runs pages/loaded-latency.html against the self-hosted server (see the README):
 each round downloads (or uploads) BYTES while a zero-byte ping is sent every
 INTERVAL ms, and records each ping's send time and time to first byte. That
 shows how latency under load behaves over the course of a transfer, which the
@@ -8,14 +8,14 @@ speed test's summary numbers hide: e.g. whether every ping is a little slower
 (a standing queue) or one ping waits for the whole transfer (head-of-line
 blocking). A run takes ~20 s, against minutes for the full speed test.
 
-    uv run probe.py 5                    # MASQUE, 3 x 250 MB download
-    uv run probe.py 5 --mode upload --bytes 50000000
-    uv run probe.py 2 --ping-priority high
-    uv run probe.py 5 --env MOZ_LOG=timestamp,nsHttp:5 --env MOZ_LOG_FILE=/tmp/log
+    uv run loaded_latency.py proxy-h3masque           # MASQUE, 3 x 250 MB download
+    uv run loaded_latency.py proxy-h3masque --mode upload --bytes 50000000
+    uv run loaded_latency.py direct-h3 --ping-priority high
+    uv run loaded_latency.py proxy-h3masque --env MOZ_LOG=timestamp,nsHttp:5 --env MOZ_LOG_FILE=/tmp/log
 
-CONFIG is one of the --matrix configurations, by number or label (1-direct-h1h2,
-2-direct-h3, 3-proxy-h2connect, 4-proxy-h3connect, 5-proxy-h3masque). The full
-result is saved as JSON under results/probe-<utc-timestamp>/ (not checked in);
+CONFIG is one of the configurations main.py runs (direct-h2, direct-h3,
+proxy-h2connect, proxy-h3connect, proxy-h3masque). The full
+result is saved as JSON under results/loaded-latency-<utc-timestamp>/ (not checked in);
 a summary is printed.
 """
 
@@ -28,8 +28,9 @@ import statistics
 from pathlib import Path
 
 import main as fireflare
+from facts import CONFIGS
 
-PROBE_HTML = (fireflare.ROOT / "pages" / "probe.html").read_text()
+PAGE_HTML = (fireflare.ROOT / "pages" / "loaded-latency.html").read_text()
 
 
 def pref_value(v: str) -> bool | int | str:
@@ -78,11 +79,9 @@ def summarize(result: dict, slow_ms: float) -> None:
 
 
 def main() -> None:
-    labels = [label for label, _, _ in fireflare.MATRIX]
-    parser = argparse.ArgumentParser(
-        description=__doc__.splitlines()[0],
-        epilog=f"CONFIG: {', '.join(labels)} (or just the number)")
-    parser.add_argument("config", help="--matrix configuration to run")
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("config", choices=list(CONFIGS),
+                        help="configuration to run")
     parser.add_argument("--mode", choices=["download", "upload"], default="download")
     parser.add_argument("--bytes", type=int, default=250_000_000,
                         help="size of each transfer (default: %(default)s)")
@@ -107,23 +106,19 @@ def main() -> None:
                         help="list pings slower than this (default: %(default)s)")
     parser.add_argument("--results-dir", type=Path, metavar="DIR",
                         help="where to save the result (default: a new "
-                             "./results/probe-<utc-timestamp>/)")
+                             "./results/loaded-latency-<utc-timestamp>/)")
     fireflare.add_browser_args(parser)
     args = parser.parse_args()
 
-    matches = [m for m in fireflare.MATRIX
-               if args.config in (m[0], m[0].split("-", 1)[0])]
-    if not matches:
-        parser.error(f"unknown config {args.config!r}, expected one of {', '.join(labels)}")
-    label, kwargs, _ = matches[0]
+    kwargs = CONFIGS[args.config]
+    label = args.config
     if args.tag:
         label = f"{label}-{args.tag}"
 
     fireflare.require_linux_x86_64()
-    fireflare.PROFILE = args.profile_dir.resolve()
     fireflare.RESULTS = (
         args.results_dir
-        or fireflare.RESULTS_ROOT / f"probe-{fireflare.utc_timestamp()}"
+        or fireflare.RESULTS_ROOT / f"loaded-latency-{fireflare.utc_timestamp()}"
     ).resolve()
     fireflare.RESULTS.mkdir(parents=True, exist_ok=True)
     for d in (fireflare.CACHE, fireflare.PROFILE):
@@ -134,17 +129,17 @@ def main() -> None:
     cfg = {"mode": args.mode, "bytes": args.bytes, "rounds": args.rounds,
            "interval": args.interval, "delay": args.delay,
            "pingPriority": args.ping_priority or ""}
-    html = PROBE_HTML.replace("__CFG__", json.dumps(cfg)).encode()
-    bench = fireflare.bench_from_args(args)
+    html = PAGE_HTML.replace("__CFG__", json.dumps(cfg)).encode()
+    fireflare.check_bench()
     firefox = fireflare.resolve_firefox(args)
     geckodriver = fireflare.ensure_geckodriver()
     print(f"Using {fireflare.firefox_version(firefox)}")
 
-    server, base_url = fireflare.serve_page(bench, html=html)
+    server, base_url = fireflare.serve_page(html=html)
     try:
         result = fireflare.run_once(
             firefox, geckodriver, base_url, debug=False, label=label,
-            profile=args.profile, headless=args.headless, bench=bench,
+            profile=args.profile, headless=args.headless,
             extra_prefs={k: pref_value(v) for k, v in args.pref}, **kwargs)
     finally:
         server.shutdown()

@@ -4,7 +4,7 @@ Usage: `uv run report.py [DIR]` → writes `DIR/report.html` (DIR defaults to
 the latest `results/<utc-timestamp>/`, i.e. the last `main.py` run).
 
 Runs are aggregated per connection path: a directory from
-`main.py --matrix --repeat N` has N runs of each config, and the report shows
+`main.py --repeat N` has N runs of each config, and the report shows
 one row, card, and chart color per config rather than per run. Headline
 numbers are the median across runs, with the range next to them. Each run's
 number counts once, so one bad run can't drag a config's figure the way it
@@ -29,7 +29,7 @@ from pathlib import Path
 import plotly.graph_objects as go
 from plotly.offline import get_plotlyjs
 
-from facts import pretty_http, run_facts, short_name
+from facts import config_order, pretty_http, run_facts, short_name
 
 ROOT = Path(__file__).parent
 RESULTS = ROOT / "results"
@@ -51,7 +51,7 @@ def latest_results() -> Path | None:
         try:
             dirs.append((datetime.strptime(d.name, "%Y%m%dT%H%M%SZ"), d))
         except ValueError:
-            continue  # probe-* runs, or a hand-named --results-dir
+            continue  # loaded-latency-* runs, or a hand-named --results-dir
     return max(dirs)[1] if dirs else None
 
 
@@ -100,7 +100,7 @@ def scenario_name(r: dict) -> str:
 
 
 def group_runs(runs: list[dict]) -> list[dict]:
-    """Group runs by config label (by path for runs made outside --matrix).
+    """Group runs by config.
 
     Runs of one config are merged only if they took the same path, used the
     same build and ran in the same network scenario. Otherwise each
@@ -109,12 +109,12 @@ def group_runs(runs: list[dict]) -> list[dict]:
     two different things."""
     groups: dict[tuple[str, str, str, str], list[dict]] = defaultdict(list)
     for r in runs:
-        groups[(r.get("config") or r["name"], r["name"], build_name(r),
+        groups[(r["config"], r["name"], build_name(r),
                 scenario_name(r))].append(r)
     by_config: dict[str, list[tuple[str, str, str, str]]] = defaultdict(list)
     for key in groups:
         by_config[key[0]].append(key)
-    for config, keys in sorted(by_config.items()):
+    for config, keys in sorted(by_config.items(), key=lambda kv: config_order(kv[0])):
         if len(keys) > 1:
             print(f"warning: runs of {config} differ in path, build or network "
                   f"scenario, so they are shown as {len(keys)} separate rows: "
@@ -122,7 +122,7 @@ def group_runs(runs: list[dict]) -> list[dict]:
                               for _, name, build, scenario in sorted(keys)),
                   file=sys.stderr)
     out = []
-    for key in sorted(groups):
+    for key in sorted(groups, key=lambda k: (config_order(k[0]), k[1:])):
         config, name, build, scenario = key
         siblings = by_config[config]
         label = name

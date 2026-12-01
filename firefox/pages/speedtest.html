@@ -31,7 +31,7 @@ const log = document.getElementById('log');
 // (needs a TURN server). Counts roughly doubled for a tighter distribution
 // per bucket, ~2× total runtime.
 // Source: cloudflare/speedtest src/config/defaultConfig.js
-// During a --matrix run each config gets its own Firefox session, so without
+// Each config runs in its own Firefox session, so without
 // this the window gives no clue which of the five is in flight. `desc` is the
 // path this run is expected to take, phrased by facts.py the same way the
 // report phrases what it turned out to be; `label` is the terse name that ends

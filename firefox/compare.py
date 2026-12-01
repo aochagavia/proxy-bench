@@ -7,7 +7,7 @@ the change from A to B.
 The unit is the run: each result JSON is one data point. The transfers inside
 a run are not independent of each other, so pooling them would make the
 comparison look more certain than it is. Record several runs per side
-(`main.py --matrix --repeat 5`). One run of a config sits up to ~5-10% from
+(`main.py --repeat 5`). One run of a config sits up to ~5-10% from
 that build's mean, so a single run per side can't tell a small change from
 noise.
 
@@ -26,7 +26,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from facts import run_facts, short_name
+from facts import config_order, run_facts, short_name
 from report import build_name, scenario_name, ttfb_points
 
 MIN_RUNS_FOR_VERDICT = 3
@@ -34,7 +34,7 @@ MIN_RUNS_FOR_VERDICT = 3
 # The TCP paths barely touch the HTTP/3 code the experiments change, so they
 # act as a control: if they move between the sides, the machine (load, CPU
 # frequency, server build) changed too, and the other differences are suspect.
-CONTROL_CONFIGS = ("1-direct-h1h2", "3-proxy-h2connect")
+CONTROL_CONFIGS = ("direct-h2", "proxy-h2connect")
 CONTROL_TOLERANCE = 0.05
 
 
@@ -55,14 +55,13 @@ def median_or_none(xs: list[float]) -> float | None:
 
 
 def load_side(path: Path) -> dict[str, list[dict]]:
-    """Runs in `path`, grouped by config label (by connection path for runs
-    made outside --matrix, which have no label)."""
+    """Runs in `path`, grouped by config."""
     runs: dict[str, list[dict]] = defaultdict(list)
     for p in sorted(path.glob("*.json")):
         if p.name.endswith(".profile.json"):
             continue
         r = json.loads(p.read_text())
-        runs[r.get("config") or short_name(run_facts(r))].append(r)
+        runs[r["config"]].append(r)
     if not runs:
         sys.exit(f"no result JSONs in {path}/")
     return runs
@@ -125,7 +124,7 @@ def main() -> None:
         print("warning: the sides ran in different network scenarios, so the "
               "differences below are not (only) the builds'")
 
-    configs = sorted(set(side_a) & set(side_b))
+    configs = sorted(set(side_a) & set(side_b), key=config_order)
     for only, side in ((set(side_a) - set(side_b), "A"),
                        (set(side_b) - set(side_a), "B")):
         if only:
