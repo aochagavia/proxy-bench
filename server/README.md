@@ -38,14 +38,13 @@ make -C server   # clones h2o at a pinned commit, applies patches/, builds both 
 ## Run
 
 ```sh
-server/scripts/setup-addresses.sh   # once per boot, see below
+netsim/netsim.py apply none   # once after each reboot, see ../netsim
 server/scripts/run-all.sh
 ```
 
-`setup-addresses.sh` adds the addresses the programs listen on by default to the loopback interface (with sudo):
-`198.18.1.2` for the proxy, `198.18.2.2` for the speed test server and `198.18.1.1` for the Firefox driver's test page.
-They're in 198.18.0.0/15, the range reserved for benchmarking (RFC 2544), because Firefox's IP protection never proxies
-loopback or private addresses. Traffic between them still goes over loopback. `--remove` takes them away again.
+The programs listen on addresses that [netsim](../netsim) sets up: `198.18.2.2` for the speed test server and `198.18.1.2`
+for the proxy, each in its own network namespace (`pb-server`, `pb-proxy`). When those namespaces exist, the run scripts
+start each program in its namespace, through sudo and then back as the calling user, passing on the `BENCH_*` variables.
 
 `run-all.sh` starts both programs. It picks the two least-busy CPUs on different physical cores, pins one program to each, and logs to stdout and to `server/logs/{speedtest-server,connect-proxy}.log`.
 

@@ -56,7 +56,7 @@ the proxy on; runs without `--vpn` turn it off.
      ../server/scripts/run-all.sh
    ```
 
-   `--alt-svc` lets the h3 configurations discover HTTP/3. The proxy's `--allow` list keeps the default destination (the speed test server, `198.18.2.2:8443`), and adds the test page (`198.18.1.1:8080`), because the page is loaded through the proxy too. The addresses must have been added with `../server/scripts/setup-addresses.sh` (once per boot).
+   `--alt-svc` lets the h3 configurations discover HTTP/3. The proxy's `--allow` list keeps the default destination (the speed test server, `198.18.2.2:8443`), and adds the test page (`198.18.1.1:8080`), because the page is loaded through the proxy too. The addresses exist once the simulated network is up: `../netsim/netsim.py apply none`, or another scenario (see [`../netsim`](../netsim)). Each result records the scenario it ran in, `report.py` shows it, and `compare.py` warns when two sides differ.
 
 2. Run fireflare:
 
@@ -81,8 +81,8 @@ Output JSON files land in `results/<utc-timestamp>/` (or `--results-dir`), named
 
 How it works:
 
-- The speed test server is `198.18.2.2:8443` (`--server`), the proxy `198.18.1.2:4433` (`--proxy`), and the test page is served at `http://198.18.1.1:8080/` (`--page-host`, `--page-port`). IP protection never proxies loopback or private names and IPs. So everything uses 198.18.0.0/15, the range reserved for benchmarking (RFC 2544). `../server/scripts/setup-addresses.sh` adds the three addresses to the loopback interface, so the traffic still goes over loopback, as it would with 127.0.0.1.
-- The proxy It's configured through `browser.ipProtection.override.serverlist`, as MASQUE with a CONNECT fallback, or just CONNECT when HTTP/3 is disabled.
+- The speed test server is `198.18.2.2:8443` (`--server`), the proxy `198.18.1.2:4433` (`--proxy`), and the test page is served at `http://198.18.1.1:8080/` (`--page-host`, `--page-port`). IP protection never proxies loopback or private names and IPs. So everything uses 198.18.0.0/15, the range reserved for benchmarking (RFC 2544). [netsim](../netsim) puts the server and the proxy in their own network namespaces, joined to Firefox by links with the scenario's delays. Firefox and the page stay in the root namespace.
+- The proxy is configured through `browser.ipProtection.override.serverlist`, as MASQUE with a CONNECT fallback, or just CONNECT when HTTP/3 is disabled.
 - Alt-Svc is turned off for the non-h3 configurations, so they stay on TCP even though the server advertises HTTP/3. The h3 configurations prime Alt-Svc with one request, then drop all connections, so the speed test opens fresh HTTP/3 ones.
 - The self-signed certificates are accepted through WebDriver's insecure-certs mode. `network.http.http3.disable_when_third_party_roots_found` is turned off, otherwise Firefox refuses HTTP/3 to them.
 - The origin's HTTP version comes from Resource Timing's `nextHopProtocol`.
@@ -109,7 +109,7 @@ uv run probe.py 5 --env MOZ_LOG=timestamp,nsHttp:5 --env MOZ_LOG_FILE=/tmp/fx.lo
 uv run probe.py 5 --pref network.http.http3.enable_qlog=true --env TMPDIR=/tmp/qlog
 ```
 
-The argument is a `--matrix` configuration, by number or label (`5` or `5-proxy-h3masque`). It takes the same `--firefox`, `--try-build URL`, `--profile-dir`, `--headless`, `--server`, `--proxy` and `--page-port` options as `main.py`, plus `--pref` and `--env` for Firefox prefs and environment variables (e.g. logging, or switches in a local build). It prints a per-round summary (throughput, ping percentiles, the first pings and the slow ones, each as `sent at +ms: ttfb ms`), and saves the full result to `results/probe-<utc-timestamp>/` (or `--results-dir`). With `enable_qlog`, Firefox writes qlog files for each QUIC connection under `$TMPDIR/qlog_<pid>/`.
+The argument is a `--matrix` configuration, by number or label (`5` or `5-proxy-h3masque`). It takes the same `--firefox`, `--try-build URL`, `--profile-dir`, `--headless`, `--server`, `--proxy` and `--page-port` options as `main.py`, plus `--pref` and `--env` for Firefox prefs and environment variables (e.g. logging, or switches in a local build). It prints a per-round summary (throughput, ping percentiles, the first pings and the slow ones, each as `sent at +ms: ttfb ms`), and saves the full result to `results/probe-<utc-timestamp>/` (or `--results-dir`). With `enable_qlog`, Firefox writes qlog files for each QUIC connection under `$TMPDIR/qlog_<pid>/`. `--pref` values apply to that run only: they're removed from the profile afterwards, so a one-off `enable_qlog` doesn't stay on (qlog writes every packet, GBs per run, and costs throughput).
 
 ## Files
 

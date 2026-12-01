@@ -6,7 +6,16 @@ cd "$(dirname "$0")/.."
 bytes="${1:-200000000}" runs="${2:-3}"
 PP=$(pgrep -f '^build/connect-proxy') SP=$(pgrep -f '^build/speedtest-server')
 cpu() { awk '{print $14+$15}' "/proc/$1/stat"; }
-drops() { awk '/^Udp: [0-9]/{d=$6} END{print d}' /proc/net/snmp | { read -r v4; v6=$(awk '/^Udp6RcvbufErrors/{print $2}' /proc/net/snmp6); echo $((v4 + v6)); }; }
+# UDP receive-buffer drops, summed over the network namespaces of the client (this shell), the proxy and the server
+# (just one namespace without netsim)
+drops() {
+    local d=0 pid
+    for pid in $(for p in $$ "$PP" "$SP"; do echo "$(readlink "/proc/$p/ns/net") $p"; done | sort -u -k1,1 | cut -d' ' -f2); do
+        d=$((d + $(awk '/^Udp: [0-9]/{v4=$6} /^Udp6RcvbufErrors/{v6=$2} END{print v4 + v6}' \
+            "/proc/$pid/net/snmp" "/proc/$pid/net/snmp6")))
+    done
+    echo "$d"
+}
 for mode in direct datagrams; do
     case $mode in direct) args=();; datagrams) args=(-proxy https://198.18.1.2:4433);; esac
     for ((i = 1; i <= runs; i++)); do

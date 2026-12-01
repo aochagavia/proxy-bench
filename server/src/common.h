@@ -19,7 +19,7 @@ typedef struct {
         unsigned short port;
     } listen[BENCH_MAX_LISTEN]; /* addresses to listen on, each on TCP and UDP */
     size_t num_listen;
-    const char *default_host;    /* used when no --listen is given (see scripts/setup-addresses.sh) */
+    const char *default_host;    /* used when no --listen is given (set up by netsim/netsim.py) */
     unsigned short default_port; /* used when no --listen is given */
     const char *cert_file; /* PEM certificate */
     const char *key_file;  /* PEM private key */

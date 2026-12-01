@@ -41,9 +41,10 @@ run "CONNECT over HTTP/1.1 to the proxy is refused" \
 run "CONNECT to a destination that is not allowlisted is refused" \
     expect_fail curl -sS --fail -o /dev/null --proxy "$proxy" --proxy-cacert server/certs/connect-proxy.crt --proxy-http2 \
     -k https://198.18.2.2:8444/
+# (localhost resolves from /etc/hosts, so this needs no DNS, which the proxy doesn't have in its netsim namespace)
 run "CONNECT to a hostname resolving to a non-allowlisted address is refused" \
     expect_fail curl -sS --fail -o /dev/null --proxy "$proxy" --proxy-cacert server/certs/connect-proxy.crt --proxy-http2 \
-    -k https://example.com/
+    -k https://localhost:8443/
 run "CONNECT-UDP to a destination that is not allowlisted is refused" \
     expect_fail tests/build/h3client -proxy "$proxy" -origin https://198.18.2.2:8444 -get 0
 

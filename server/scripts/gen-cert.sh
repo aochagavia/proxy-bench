@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Generates a self-signed ECDSA P-256 certificate for one program: certs/NAME.{crt,key}
-# Valid for the program's default address (see setup-addresses.sh), localhost, 127.0.0.1 and ::1, plus any extra SANs passed
+# Valid for the program's default address (see ../netsim), localhost, 127.0.0.1 and ::1, plus any extra SANs passed
 # via EXTRA_SANS, e.g. "DNS:foo.test,IP:10.0.0.2".
 set -euo pipefail
 name="${1:?usage: $0 NAME}"

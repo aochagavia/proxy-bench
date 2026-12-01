@@ -1,0 +1,8 @@
+{
+  "description": "A not-so-nearby proxy with a not-so-nearby server",
+  "links": {
+    "firefox-proxy": {"delay_ms": 10},
+    "proxy-server": {"delay_ms": 15},
+    "firefox-server": {"delay_ms": 25}
+  }
+}

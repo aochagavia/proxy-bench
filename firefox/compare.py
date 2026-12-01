@@ -27,7 +27,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from facts import run_facts, short_name
-from report import build_name, ttfb_points
+from report import build_name, scenario_name, ttfb_points
 
 MIN_RUNS_FOR_VERDICT = 3
 
@@ -73,6 +73,11 @@ def build_label(runs: dict[str, list[dict]]) -> str:
     return "; ".join(sorted({build_name(r) for rs in runs.values() for r in rs}))
 
 
+def scenario_label(runs: dict[str, list[dict]]) -> str:
+    """The network scenario(s) a side ran in."""
+    return "; ".join(sorted({scenario_name(r) for rs in runs.values() for r in rs}))
+
+
 def verdict(a: list[float], b: list[float], higher_is_better: bool) -> str:
     if min(len(a), len(b)) < MIN_RUNS_FOR_VERDICT:
         return (f"too few runs ({len(a)}/{len(b)} with data, need "
@@ -114,8 +119,11 @@ def main() -> None:
     args = parser.parse_args()
 
     side_a, side_b = load_side(args.a), load_side(args.b)
-    print(f"A: {args.a}  ({build_label(side_a)})")
-    print(f"B: {args.b}  ({build_label(side_b)})")
+    print(f"A: {args.a}  ({build_label(side_a)}; network: {scenario_label(side_a)})")
+    print(f"B: {args.b}  ({build_label(side_b)}; network: {scenario_label(side_b)})")
+    if scenario_label(side_a) != scenario_label(side_b):
+        print("warning: the sides ran in different network scenarios, so the "
+              "differences below are not (only) the builds'")
 
     configs = sorted(set(side_a) & set(side_b))
     for only, side in ((set(side_a) - set(side_b), "A"),
@@ -166,7 +174,13 @@ def main() -> None:
                     and not verdict(a, b, True).startswith("no clear"):
                 moved.append(f"{c} {name.lower()} {d:+.0%}")
     present = [c for c in CONTROL_CONFIGS if c in configs]
-    if moved:
+    if scenario_label(side_a) != scenario_label(side_b):
+        # The TCP paths are expected to move with the network, so they can't
+        # tell whether the machine changed too.
+        if present:
+            print("\nNo control check: the sides ran in different network "
+                  "scenarios, so the TCP-only paths are expected to differ.")
+    elif moved:
         print("\nCONTROL MOVED: the TCP-only paths changed between the sides ("
               + ", ".join(moved) + "). The machine or the server likely "
               "changed too, so treat the other differences with suspicion.")

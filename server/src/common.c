@@ -409,7 +409,7 @@ static int open_tcp_listener(const char *host, unsigned short port)
 #endif
     if (bind(fd, ai->ai_addr, ai->ai_addrlen) != 0 || listen(fd, SOMAXCONN) != 0)
         fatal("failed to listen on TCP %s:%u: %s%s", host, port, strerror(errno),
-              errno == EADDRNOTAVAIL ? " (the default addresses are added by server/scripts/setup-addresses.sh)" : "");
+              errno == EADDRNOTAVAIL ? " (the default addresses are set up by netsim/netsim.py apply)" : "");
     freeaddrinfo(ai);
     return fd;
 }
@@ -490,6 +490,12 @@ void bench_start_listeners(h2o_context_t *ctx, h2o_globalconf_t *globalconf, con
         *qctx = quicly_spec_context;
         if (opts.initial_udp_payload != 0)
             qctx->initial_egress_max_udp_payload_size = (uint16_t)opts.initial_udp_payload;
+        /* Pace packets, rather than sending each congestion window as a burst when an ACK opens it. Without pacing, a
+         * 50 ms RTT path gives line-rate bursts and long silences, the bursts overflow the receive side at the end of slow
+         * start, and Reno spends the rest of the transfer growing back one packet per RTT (direct HTTP/3 downloads went
+         * from ~250 to ~800 Mbit/s with pacing). Congestion control stays quicly's default, Reno. egress[0] is the only
+         * egress profile in use (alt_egress_ratio is all zeros). */
+        qctx->egress[0].pacing = 1;
         qctx->tls = setup_picotls(&opts);
         uint8_t secret[PTLS_SHA256_DIGEST_SIZE];
         ptls_openssl_random_bytes(secret, sizeof(secret));

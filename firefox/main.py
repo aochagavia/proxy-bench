@@ -31,6 +31,8 @@ from selenium.webdriver.firefox.service import Service
 from facts import expected_facts, run_facts, short_name
 
 ROOT = Path(__file__).parent
+sys.path.insert(0, str(ROOT.parent / "netsim"))
+import netsim  # noqa: E402  (../netsim/netsim.py, stdlib only)
 CACHE = ROOT / ".cache"
 # Each run (one invocation) gets its own results/<utc-timestamp>/ unless
 # --results-dir says otherwise. results/ itself is not checked in.
@@ -64,9 +66,9 @@ class Bench:
 
     IP protection never proxies a loopback or private destination. Everything
     uses addresses in 198.18.0.0/15, the benchmarking range, which
-    ../server/scripts/setup-addresses.sh adds to the loopback interface. The
-    page is reached through the proxy too, so the proxy's allowlist must
-    include it.
+    ../netsim/netsim.py sets up, with the server and proxy in network
+    namespaces. The page is reached through the proxy too, so the proxy's
+    allowlist must include it.
     """
     server: str   # host:port of the speed test server (HTTPS, h2/h3)
     proxy: str    # host:port of the CONNECT / CONNECT-UDP proxy
@@ -241,6 +243,22 @@ def scrub_profile_test_stubs() -> None:
     if len(kept) != len(original):
         prefs.write_text("".join(kept))
         print(f"Scrubbed {len(original) - len(kept)} stub pref(s) from prefs.js")
+
+
+def forget_prefs(names) -> None:
+    """Remove `names` from the profile's prefs.js (Firefox must not be
+    running). Prefs set at launch are saved there when Firefox exits, so
+    without this, a one-off pref (e.g. probe.py --pref ...enable_qlog=true)
+    would stay on for every later run in the profile."""
+    prefs = PROFILE / "prefs.js"
+    names = set(names)
+    if not names or not prefs.exists():
+        return
+    original = prefs.read_text().splitlines(keepends=True)
+    kept = [line for line in original
+            if not any(line.startswith(f'user_pref("{n}",') for n in names)]
+    if len(kept) != len(original):
+        prefs.write_text("".join(kept))
 
 
 def build_driver(firefox: Path, geckodriver: Path,
@@ -728,6 +746,9 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
         # reach the origin over h3. This doesn't affect the hop to the proxy,
         # which doesn't use Alt-Svc.
         "network.http.altsvc.enabled": h3,
+        # qlog writes every packet to $TMPDIR (GBs per matrix run) and costs
+        # throughput, so it's off unless asked for (probe.py --pref).
+        "network.http.http3.enable_qlog": False,
     }
     # Caller-supplied prefs (e.g. probe.py --pref) go last, so they win.
     prefs.update(extra_prefs or {})
@@ -761,9 +782,13 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
                 prof_tmp = None
     finally:
         driver.quit()
+        forget_prefs((extra_prefs or {}).keys())
     if label:
         result["config"] = label
     result["bench"] = {"server": bench.server, "proxy": bench.proxy}
+    # Read after the run, so a scenario changed mid-run shows up as a mismatch
+    # against the one printed at startup rather than going unnoticed.
+    result["netsim"] = netsim.active()
     result["build"] = firefox_build(firefox)
     out_path = save_result(result, debug=debug, label=label)
     if prof_tmp and prof_tmp.exists():
@@ -883,8 +908,23 @@ def add_browser_args(parser: argparse.ArgumentParser) -> None:
 
 
 def bench_from_args(args: argparse.Namespace) -> Bench:
-    return Bench(server=args.server, proxy=args.proxy,
-                 page_host=args.page_host, page_port=args.page_port)
+    """The Bench the options describe. Also checks that the simulated network
+    (../netsim) is up, which the default addresses need, and says which
+    scenario is active."""
+    bench = Bench(server=args.server, proxy=args.proxy,
+                  page_host=args.page_host, page_port=args.page_port)
+    state = netsim.active()
+    defaults = (args.server, args.proxy) == (
+        f"{netsim.SERVER}:8443", f"{netsim.PROXY}:4433")
+    if state is None and defaults:
+        sys.exit("netsim is down, so the server and proxy addresses don't "
+                 "exist. Bring it up with e.g.\n"
+                 "  ../netsim/netsim.py apply none")
+    if state is not None and state.get("mismatch"):
+        sys.exit(f"netsim: {netsim.describe(state)}\n"
+                 "Re-apply the scenario with ../netsim/netsim.py apply NAME")
+    print(f"Network scenario: {netsim.describe(state)}")
+    return bench
 
 
 def resolve_firefox(args: argparse.Namespace) -> Path:

@@ -85,34 +85,54 @@ def build_name(r: dict) -> str:
     return "unknown build"
 
 
+def scenario_name(r: dict) -> str:
+    """The network scenario (../netsim) a run used, e.g. `none` or
+    `realistic (firefox-proxy 10 ms, ...)`. Results saved before netsim existed
+    ran over plain loopback."""
+    if "netsim" not in r:
+        return "loopback (before netsim)"
+    state = r["netsim"]
+    if state is None or not state.get("links"):
+        return "unknown network"
+    delays = ", ".join(f"{link} {v['delay_ms']:g} ms"
+                       for link, v in state["links"].items())
+    return f"{state['name']} ({delays})"
+
+
 def group_runs(runs: list[dict]) -> list[dict]:
     """Group runs by config label (by path for runs made outside --matrix).
 
-    Runs of one config are merged only if they took the same path and used the
-    same build. Otherwise each combination is its own group, named after what
-    sets it apart, and a warning says so: merging, say, a 157 and a 163 run
-    would make a median of two different things."""
-    groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
+    Runs of one config are merged only if they took the same path, used the
+    same build and ran in the same network scenario. Otherwise each
+    combination is its own group, named after what sets it apart, and a
+    warning says so: merging, say, a 157 and a 163 run would make a median of
+    two different things."""
+    groups: dict[tuple[str, str, str, str], list[dict]] = defaultdict(list)
     for r in runs:
-        groups[(r.get("config") or r["name"], r["name"], build_name(r))].append(r)
-    by_config: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+        groups[(r.get("config") or r["name"], r["name"], build_name(r),
+                scenario_name(r))].append(r)
+    by_config: dict[str, list[tuple[str, str, str, str]]] = defaultdict(list)
     for key in groups:
         by_config[key[0]].append(key)
     for config, keys in sorted(by_config.items()):
         if len(keys) > 1:
-            print(f"warning: runs of {config} differ in path or build, so "
-                  f"they are shown as {len(keys)} separate rows: "
-                  + "; ".join(f"{name}, {build}" for _, name, build in sorted(keys)),
+            print(f"warning: runs of {config} differ in path, build or network "
+                  f"scenario, so they are shown as {len(keys)} separate rows: "
+                  + "; ".join(f"{name}, {build}, {scenario}"
+                              for _, name, build, scenario in sorted(keys)),
                   file=sys.stderr)
     out = []
     for key in sorted(groups):
-        config, name, build = key
+        config, name, build, scenario = key
         siblings = by_config[config]
         label = name
-        if len({b for _, _, b in siblings}) > 1:
+        if len({k[2] for k in siblings}) > 1:
             label += f" · {build}"
+        if len({k[3] for k in siblings}) > 1:
+            label += f" · {scenario.split(' (')[0]}"
         out.append({"config": config, "name": label, "build": build,
-                    "facts": groups[key][0]["facts"], "runs": groups[key]})
+                    "scenario": scenario, "facts": groups[key][0]["facts"],
+                    "runs": groups[key]})
     return out
 
 
@@ -155,6 +175,7 @@ def run_sections(groups: list[dict]) -> str:
                     ("HTTP to origin", f["origin"]),
                     ("Proxy host", f"{f['host']}:{f['port']}")]
         rows.append(("Firefox build", g["build"]))
+        rows.append(("Network scenario", g["scenario"]))
         for i, r in enumerate(g["runs"], start=1):
             run = f"{pretty_ts(r.get('ts', ''))} · {r['file']}"
             if r.get("profile_file"):
