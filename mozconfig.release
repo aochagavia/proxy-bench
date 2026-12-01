@@ -1,9 +1,5 @@
 # Release-like build in its own objdir, configured like a try/autoland
-# `build-linux64/opt` job so benchmark numbers match CI builds. fireflare uses
-# the resulting binary by default.
-# Use from a mozilla-central checkout next to proxy-bench:
-#   MOZCONFIG=../proxy-bench/firefox/mozconfig.release ./mach build
-# (or copy this file into the checkout and use MOZCONFIG=mozconfig.release).
+# `build-linux64/opt` job so benchmark numbers match CI builds.
 # Binary: obj-release/dist/bin/firefox
 
 # Pick up the checkout's own mozconfig, if any (e.g. for sccache).

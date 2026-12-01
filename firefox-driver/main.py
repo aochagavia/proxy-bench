@@ -1,4 +1,4 @@
-"""Fireflare: Firefox runs @cloudflare/speedtest against a self-hosted speed
+"""firefox-driver: Firefox runs @cloudflare/speedtest against a self-hosted speed
 test server and proxy (../server), and we save its structured results as
 JSON.
 """
@@ -119,7 +119,7 @@ def shown(path: Path) -> str:
 
 def require_linux_x86_64() -> None:
     if platform.system() != "Linux" or platform.machine() != "x86_64":
-        sys.exit(f"fireflare currently only supports Linux x86_64 "
+        sys.exit(f"firefox-driver currently only supports Linux x86_64 "
                  f"(got {platform.system()} {platform.machine()})")
 
 
@@ -242,7 +242,7 @@ def scrub_profile_test_stubs() -> None:
 def forget_prefs(names) -> None:
     """Remove `names` from the profile's prefs.js (Firefox must not be
     running). Prefs set at launch are saved there when Firefox exits, so
-    without this, a one-off pref (e.g. loaded_latency.py --pref ...enable_qlog=true)
+    without this, a one-off pref (e.g. latency_under_load.py --pref ...enable_qlog=true)
     would stay on for every later run in the profile."""
     prefs = PROFILE / "prefs.js"
     names = set(names)
@@ -392,20 +392,20 @@ def set_ip_protection(driver: webdriver.Firefox, enabled: bool) -> None:
                     base + 'GuardianTypes.sys.mjs');
                   const { IPProtectionService } = ChromeUtils.importESModule(
                     base + 'IPProtectionService.sys.mjs');
-                  if (IPProtectionService.authProvider?.isFireflareStub) return;
+                  if (IPProtectionService.authProvider?.isFirefoxDriverStub) return;
                   const now = Math.floor(Date.now() / 1000);
                   const b64 = o => btoa(JSON.stringify(o));
                   const token = [
                     b64({ alg: 'none', typ: 'JWT' }),
                     // all claims are required by ProxyPass.bodySchema
-                    b64({ sub: 'fireflare', aud: 'https://localhost/',
-                          iss: 'fireflare', iat: now, nbf: now - 60,
+                    b64({ sub: 'firefox-driver', aud: 'https://localhost/',
+                          iss: 'firefox-driver', iat: now, nbf: now - 60,
                           exp: now + 7 * 24 * 3600 }),
                     'unsigned',
                   ].join('.');
                   const unlimited = () => new ProxyUsage(null, null, null, true);
                   class LocalAuthProvider extends IPPAuthProvider {
-                    get isFireflareStub() { return true; }
+                    get isFirefoxDriverStub() { return true; }
                     get isReady() { return true; }
                     get hasUpgraded() { return true; }
                     get helpers() { return []; }
@@ -452,22 +452,22 @@ def set_ip_protection(driver: webdriver.Firefox, enabled: bool) -> None:
                     // IPPProxyManager singleton because Marionette's chrome
                     // sandbox does not share globalThis across execute_script
                     // calls, but this singleton is shared.
-                    IPPProxyManager.__fireflare_proxy = null;
+                    IPPProxyManager.__firefox_driver_proxy = null;
                     const proxyObs = {
                       observe(subject) {
-                        if (IPPProxyManager.__fireflare_proxy) return;
+                        if (IPPProxyManager.__firefox_driver_proxy) return;
                         try {
                           const ch = subject.QueryInterface(Ci.nsIHttpChannel);
                           const pi = ch.QueryInterface(Ci.nsIProxiedChannel).proxyInfo;
                           if (!pi || pi.type === 'direct') return;
-                          IPPProxyManager.__fireflare_proxy = {
+                          IPPProxyManager.__firefox_driver_proxy = {
                             type: pi.type, host: pi.host, port: pi.port,
                           };
                         } catch (e) {}
                       },
                     };
                     Services.obs.addObserver(proxyObs, 'http-on-stop-request');
-                    IPPProxyManager.__fireflare_obs = proxyObs;
+                    IPPProxyManager.__firefox_driver_obs = proxyObs;
                     // start() reports failure as {started: false, error},
                     // where error is a string code or a thrown Error, which
                     // would serialize as {}.
@@ -534,13 +534,13 @@ def collect_proxy_info(driver: webdriver.Firefox) -> dict | None:
             const { IPPProxyManager } = ChromeUtils.importESModule(
               'moz-src:///toolkit/components/ipprotection/IPPProxyManager.sys.mjs'
             );
-            const info = IPPProxyManager.__fireflare_proxy || null;
-            const obs = IPPProxyManager.__fireflare_obs;
+            const info = IPPProxyManager.__firefox_driver_proxy || null;
+            const obs = IPPProxyManager.__firefox_driver_obs;
             if (obs) {
               try { Services.obs.removeObserver(obs, 'http-on-stop-request'); } catch (e) {}
-              IPPProxyManager.__fireflare_obs = null;
+              IPPProxyManager.__firefox_driver_obs = null;
             }
-            IPPProxyManager.__fireflare_proxy = null;
+            IPPProxyManager.__firefox_driver_proxy = null;
             if (!info) { done(null); return; }
             const dashboard = Cc['@mozilla.org/network/dashboard;1']
               .getService(Ci.nsIDashboard);
@@ -617,8 +617,8 @@ def prime_h3_altsvc(driver: webdriver.Firefox, url: str) -> None:
     print("Priming h3 Alt-Svc for the origin...")
     driver.get(url)
     deadline = time.monotonic() + 30
-    while not driver.execute_script("return window.__fireflare_primed || null;"):
-        err = driver.execute_script("return window.__fireflare_error || null;")
+    while not driver.execute_script("return window.__firefox_driver_primed || null;"):
+        err = driver.execute_script("return window.__firefox_driver_error || null;")
         if err:
             sys.exit(f"h3 priming failed: {err}")
         if time.monotonic() > deadline:
@@ -678,10 +678,10 @@ def collect_results(driver: webdriver.Firefox, url: str, timeout_s: int = 300) -
     driver.get(url)
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        err = driver.execute_script("return window.__fireflare_error || null;")
+        err = driver.execute_script("return window.__firefox_driver_error || null;")
         if err:
             sys.exit(f"speed test error: {err}")
-        result = driver.execute_script("return window.__fireflare_result || null;")
+        result = driver.execute_script("return window.__firefox_driver_result || null;")
         if result is not None:
             return result
         time.sleep(1)
@@ -746,10 +746,10 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
         # which doesn't use Alt-Svc.
         "network.http.altsvc.enabled": h3,
         # qlog writes every packet to $TMPDIR (GBs per matrix run) and costs
-        # throughput, so it's off unless asked for (loaded_latency.py --pref).
+        # throughput, so it's off unless asked for (latency_under_load.py --pref).
         "network.http.http3.enable_qlog": False,
     }
-    # Caller-supplied prefs (e.g. loaded_latency.py --pref) go last, so they win.
+    # Caller-supplied prefs (e.g. latency_under_load.py --pref) go last, so they win.
     prefs.update(extra_prefs or {})
     driver = build_driver(firefox, geckodriver, extra_prefs=prefs,
                           headless=headless)
@@ -773,7 +773,7 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
         if vpn:
             result["proxy"] = collect_proxy_info(driver)
         if profile:
-            prof_tmp = CACHE / "fireflare-profile.json"
+            prof_tmp = CACHE / "firefox-driver-profile.json"
             try:
                 capture_profiler(driver, prof_tmp)
             except Exception as e:
@@ -842,7 +842,7 @@ def run_matrix(firefox: Path, geckodriver: Path, configs: list[str], *,
 
 
 def add_browser_args(parser: argparse.ArgumentParser) -> None:
-    """Options shared by main.py and loaded_latency.py: which Firefox and profile to
+    """Options shared by main.py and latency_under_load.py: which Firefox and profile to
     run, and how."""
     parser.add_argument(
         "--profile", action="store_true",

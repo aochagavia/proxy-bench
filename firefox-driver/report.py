@@ -51,7 +51,7 @@ def latest_results() -> Path | None:
         try:
             dirs.append((datetime.strptime(d.name, "%Y%m%dT%H%M%SZ"), d))
         except ValueError:
-            continue  # loaded-latency-* runs, or a hand-named --results-dir
+            continue  # latency-under-load-* runs, or a hand-named --results-dir
     return max(dirs)[1] if dirs else None
 
 
@@ -514,10 +514,10 @@ def main() -> None:
 
     html_out = (
         "<!doctype html><html><head><meta charset='utf-8'>"
-        "<title>fireflare report</title>"
+        "<title>firefox-driver report</title>"
         f"<style>{STYLE}</style></head><body>"
-        "<h1>fireflare</h1>"
-        "<p><a href='https://github.com/aochagavia/proxy-bench'>fireflare</a> drives "
+        "<h1>firefox-driver</h1>"
+        "<p>firefox-driver drives "
         "Firefox to run the "
         "<a href='https://github.com/cloudflare/speedtest'>@cloudflare/speedtest</a> "
         "library against a self-hosted speed test server under different "

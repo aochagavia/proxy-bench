@@ -1,5 +1,5 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><title>fireflare</title></head>
+<html><head><meta charset="utf-8"><title>firefox-driver</title></head>
 <body>
 <h1 id="config"></h1>
 <p id="detail"></p>
@@ -18,9 +18,9 @@ const apiBase = params.get('api');
 if (params.has('prime')) {
   try {
     await fetch(`${apiBase}/__down?bytes=0&prime=${Date.now()}`);
-    window.__fireflare_primed = true;
+    window.__firefox_driver_primed = true;
   } catch (e) {
-    window.__fireflare_error = 'prime: ' + String((e && e.message) || e);
+    window.__firefox_driver_error = 'prime: ' + String((e && e.message) || e);
   }
   await new Promise(() => {});  // never resolves: stop the module here
 }
@@ -38,8 +38,8 @@ const log = document.getElementById('log');
 // up in the result filename.
 const label = params.get('label');
 const desc = params.get('desc');
-document.getElementById('config').textContent = desc || label || 'fireflare';
-document.title = 'fireflare: ' + (label || desc || 'run');
+document.getElementById('config').textContent = desc || label || 'firefox-driver';
+document.title = 'firefox-driver: ' + (label || desc || 'run');
 const detail = [];
 if (desc) detail.push('expected path, confirmed from the result once it lands');
 if (label) detail.push('config ' + label);
@@ -138,13 +138,13 @@ st.onFinish = async (results) => {
     downLoadedLatencyPoints: results.getDownLoadedLatencyPoints(),
     upLoadedLatencyPoints: results.getUpLoadedLatencyPoints(),
   };
-  window.__fireflare_result = out;
+  window.__firefox_driver_result = out;
   log.textContent = JSON.stringify(out, null, 2);
 };
 st.onError = (err) => {
   clearInterval(ticker);
-  window.__fireflare_error = String((err && err.message) || err);
-  log.textContent = 'error: ' + window.__fireflare_error;
+  window.__firefox_driver_error = String((err && err.message) || err);
+  log.textContent = 'error: ' + window.__firefox_driver_error;
 };
 </script>
 </body></html>

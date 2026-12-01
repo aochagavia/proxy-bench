@@ -5,6 +5,5 @@ __pycache__/
 /.cache/
 # The persistent Firefox profile
 /profile/
-# Run results (results/<utc-timestamp>/, one per main.py run, and
-# results/loaded-latency-<utc-timestamp>/ for loaded_latency.py).
+# Run results
 /results/

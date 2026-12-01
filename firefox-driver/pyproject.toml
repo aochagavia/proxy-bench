@@ -1,5 +1,5 @@
 [project]
-name = "fireflare"
+name = "firefox-driver"
 version = "0.1.0"
 description = "Drive Firefox through @cloudflare/speedtest against the self-hosted server and proxy, for reproducible MASQUE benchmarks"
 readme = "README.md"

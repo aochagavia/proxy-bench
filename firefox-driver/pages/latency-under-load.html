@@ -1,13 +1,13 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><title>fireflare loaded-latency probe</title></head>
+<html><head><meta charset="utf-8"><title>firefox-driver latency-under-load probe</title></head>
 <body><pre id="log">probe running...</pre>
 <script type="module">
-// Loaded-latency probe (see loaded_latency.py): run one large transfer at a time and,
+// Latency-under-load probe (see latency_under_load.py): run one large transfer at a time and,
 // while it runs, send a ping (a zero-byte download) every CFG.interval ms.
 // Records each ping's send time and Resource Timing, so a run shows whether
 // latency under load builds up gradually (a queue) or comes as one long stall.
 //
-// CFG is filled in by loaded_latency.py: mode ('download' | 'upload'), bytes, rounds,
+// CFG is filled in by latency_under_load.py: mode ('download' | 'upload'), bytes, rounds,
 // interval and delay (ms before the first ping), pingPriority ('' or a fetch()
 // priority, e.g. 'high').
 const CFG = __CFG__;
@@ -18,9 +18,9 @@ const api = params.get('api');
 if (params.has('prime')) {
   try {
     await fetch(`${api}/__down?bytes=0&prime=${Date.now()}`);
-    window.__fireflare_primed = true;
+    window.__firefox_driver_primed = true;
   } catch (e) {
-    window.__fireflare_error = 'prime: ' + String((e && e.message) || e);
+    window.__firefox_driver_error = 'prime: ' + String((e && e.message) || e);
   }
   await new Promise(() => {});  // never resolves: stop the module here
 }
@@ -94,6 +94,6 @@ for (let round = 0; round < CFG.rounds; round++) {
 }
 // save_result() names the file after the origin's HTTP version.
 out.trace = { http: out.rounds[0]?.proto };
-window.__fireflare_result = out;
+window.__firefox_driver_result = out;
 log.textContent = 'done';
 </script></body></html>

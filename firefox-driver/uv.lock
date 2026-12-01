@@ -51,7 +51,7 @@ wheels = [
 ]
 
 [[package]]
-name = "fireflare"
+name = "firefox-driver"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

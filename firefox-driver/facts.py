@@ -34,7 +34,7 @@ CONFIGS = {
 
 def config_order(config: str) -> tuple[int, str]:
     """Sort key putting configs in CONFIGS order, and any others (e.g.
-    loaded_latency.py runs with a --tag) after them."""
+    latency_under_load.py runs with a --tag) after them."""
     names = list(CONFIGS)
     return (names.index(config) if config in names else len(names), config)
 

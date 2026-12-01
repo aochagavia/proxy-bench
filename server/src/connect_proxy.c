@@ -7,7 +7,7 @@
  *     deliberately not supported: such requests are refused with 400
  *
  * Destinations are restricted by an allowlist (h2o's CONNECT ACL, matched against resolved addresses): the speed test server, and
- * the page fireflare (../firefox) serves, which Firefox also loads through the proxy. The moment a tunnel is
+ * the page firefox-driver (../firefox-driver) serves, which Firefox also loads through the proxy. The moment a tunnel is
  * established, a log line is printed with the HTTP version, the tunnel type and (for UDP) whether HTTP Datagrams or capsules are
  * used. When the tunnel closes, h2o's access log line is printed (with capsule / stream byte counts), followed by a
  * "tunnel-closed" line (with HTTP Datagram counts, if any).
@@ -26,7 +26,7 @@
 /* the destinations tunnels may go to (addresses set up by netsim/netsim.py); everything else is refused */
 static const char *const allowed_destinations[] = {
     "198.18.2.2:8443", /* speedtest-server */
-    "198.18.1.1:8080", /* the speed test page served by fireflare (../firefox/main.py) */
+    "198.18.1.1:8080", /* the speed test page served by firefox-driver (../firefox-driver/main.py) */
 };
 #define NUM_ALLOWED (sizeof(allowed_destinations) / sizeof(allowed_destinations[0]))
 

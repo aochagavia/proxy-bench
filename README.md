@@ -1,35 +1,36 @@
-# proxy-bench
+# Firefox VPN Benchmarks
 
-_Important: this is mostly vibe-coded for my own use. You have been warned._
+A benchmarking setup for Firefox's built-in VPN (aka IP protection), as a way to measure potential improvements / regressions when working on that corner of Firefox. You could consider it a fully local version of Max Inden's [Fireflare](https://github.com/mxinden/fireflare).
 
-A setup for benchmarking Firefox's built-in VPN (IP protection) under controlled conditions: a self-hosted speed test server and
-MASQUE proxy, and a driver that runs the [`@cloudflare/speedtest`](https://www.npmjs.com/package/@cloudflare/speedtest) client in
-Firefox against them, directly and through the proxy over HTTP/2 CONNECT, HTTP/3 CONNECT and HTTP/3 CONNECT-UDP (MASQUE).
+## Setup
 
-## Components
+- The benchmark drives Firefox to visit a local equivalent of Cloudflare's speed test under multiple configurations.
+- Some configurations involve proxying, in which case traffic flows through a local equivalent of the Fastly proxy that Firefox normally uses.
+- We use Linux networking tools to simulate link delays.
 
-| directory | what | language |
-|---|---|---|
-| [`server/`](server) | `speedtest-server`, a stand-in for `speed.cloudflare.com`, and `connect-proxy`, a CONNECT / CONNECT-UDP proxy standing in for the IP-protection servers. Built on a patched h2o. | C |
-| [`netsim/`](netsim) | The simulated network: network namespaces for the server and proxy, joined to Firefox by links with configurable delays (scenarios). | Python |
-| [`firefox/`](firefox) | The Firefox driver (fireflare): runs the speed test in Firefox across five connection paths, saves the results as JSON under `firefox/results/` and renders a report. | Python |
+Repository structure:
 
-Each directory has its own README with the details.
+- [`firefox-driver/`](firefox-driver): the Firefox driver.
+- [`server/`](server): our local equivalents of `speed.cloudflare.com` and of Fastly's CONNECT / CONNECT-UDP proxy.
+- [`netsim/`](netsim): utilities to simulate network conditions.
+
+See the readme in each directory for the full details.
 
 ## Quick start
 
+_Note, the following commands assume that a locally built Firefox is available, see `firefox-driver`'s readme for details (and for all kinds of useful options). See also `netsim`'s readme for more simulated network scenarios._
+
 ```sh
-make                       # builds the server and the proxy
-netsim/netsim.py apply none  # the simulated network, here without delays (sudo; again after a reboot)
-server/scripts/run-all.sh  # in a separate terminal; Ctrl-C stops both programs
-cd firefox && uv run main.py && uv run report.py   # the Firefox benchmark
+make                         # builds the server and the proxy
+netsim/netsim.py apply none  # set up the simulated network, `none` means no delays (requires sudo, changes are lost after reboot)
+server/scripts/run-all.sh    # runs the server and the proxy (blocking)
+cd firefox-driver && uv run main.py && uv run report.py   # runs the Firefox benchmark and reports the results, uses a locally built Firefox
 ```
 
-`netsim/netsim.py apply realistic` (or any other scenario in [`netsim/scenarios/`](netsim/scenarios)) switches the delays
-while everything keeps running. The Firefox benchmark runs an optimized Firefox built in a checkout next to
-this repo (`../firefox`), using [`firefox/mozconfig.release`](firefox/mozconfig.release), or a try build with
-`--try-build URL` (see the Firefox README). The VPN configurations, which make up most of the matrix, need no Firefox Account
-(see the Firefox README for how).
+## Fun facts
+
+- Firefox's IP protection does not proxy loopback names and IPs, so our servers use the 198.18.0.0/15 range, which is reserved for benchmarking (see RFC 2544).
+- When building Firefox locally, you should ensure the Rust crates are compiled with the necessary optimizations (which is _not_ the default). Feel free to use our [`mozconfig.release`](mozconfig.release), setting `MOZCONFIG=../proxy-bench/mozconfig.release` when you run `./mach build`.
 
 ## License
 
