@@ -13,6 +13,7 @@ Repository structure:
 - [`firefox-driver/`](firefox-driver): the Firefox driver.
 - [`server/`](server): our local equivalents of `speed.cloudflare.com` and of Fastly's CONNECT / CONNECT-UDP proxy.
 - [`netsim/`](netsim): utilities to simulate network conditions.
+- [`sanity-checks/`](sanity-checks): a Go HTTP/3 client for checking the server's and the proxy's throughput outside Firefox.
 
 See the readme in each directory for the full details.
 
