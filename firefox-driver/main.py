@@ -39,7 +39,6 @@ CACHE = ROOT / ".cache"
 RESULTS_ROOT = ROOT / "results"
 RESULTS = RESULTS_ROOT
 TS_FORMAT = "%Y%m%dT%H%M%SZ"
-PROFILE = ROOT / "profile"
 
 
 def utc_timestamp() -> str:
@@ -217,44 +216,6 @@ def firefox_build(firefox: Path) -> dict:
     return {k: v for k, v in build.items() if v}
 
 
-def scrub_profile_test_stubs() -> None:
-    """Remove test-stub prefs from the profile before Firefox launches.
-
-    Past sessions can leave `{server}` / `%(server)s` placeholders in
-    prefs.js (FxA auth.uri, telemetry, addons blocklist, …). Firefox caches
-    these at startup, so clearing at runtime is too late, FxA keeps
-    POSTing to `https://{server}/dummy/fxa/oauth/token`. We rewrite
-    prefs.js up front so the cached values are sane from the start.
-    """
-    prefs = PROFILE / "prefs.js"
-    if not prefs.exists():
-        return
-    original = prefs.read_text().splitlines(keepends=True)
-    kept = [
-        line for line in original
-        if "{server}" not in line and "%(server)s" not in line
-    ]
-    if len(kept) != len(original):
-        prefs.write_text("".join(kept))
-        print(f"Scrubbed {len(original) - len(kept)} stub pref(s) from prefs.js")
-
-
-def forget_prefs(names) -> None:
-    """Remove `names` from the profile's prefs.js (Firefox must not be
-    running). Prefs set at launch are saved there when Firefox exits, so
-    without this, a one-off pref (e.g. latency_under_load.py --pref ...enable_qlog=true)
-    would stay on for every later run in the profile."""
-    prefs = PROFILE / "prefs.js"
-    names = set(names)
-    if not names or not prefs.exists():
-        return
-    original = prefs.read_text().splitlines(keepends=True)
-    kept = [line for line in original
-            if not any(line.startswith(f'user_pref("{n}",') for n in names)]
-    if len(kept) != len(original):
-        prefs.write_text("".join(kept))
-
-
 def build_driver(firefox: Path, geckodriver: Path,
                  extra_prefs: dict | None = None,
                  headless: bool = True) -> webdriver.Firefox:
@@ -264,15 +225,6 @@ def build_driver(firefox: Path, geckodriver: Path,
     # on machines without a display; `--headed` to watch a run.
     if headless:
         options.add_argument("-headless")
-    # Persist the Firefox profile under ./profile/ so state (prefs, caches,
-    # any MASQUE config) carries across runs instead of being wiped with the
-    # default throwaway profile.
-    options.add_argument("-profile")
-    options.add_argument(str(PROFILE))
-    # The same profile is used with local builds and with the (possibly older)
-    # try build, and Firefox otherwise refuses to open a profile last used by
-    # a newer version (it exits right away).
-    options.add_argument("-allow-downgrade")
     # Disable Firefox's runtime-applied "recommended" WebDriver preferences.
     # Those stub real endpoints (e.g. identity.fxaccounts.auth.uri →
     # https://{server}/dummy/fxa) to isolate tests, which breaks anything
@@ -347,7 +299,7 @@ def set_ip_protection(driver: webdriver.Firefox, enabled: bool) -> None:
     """Turn the Firefox IP-protection (MASQUE VPN) proxy on or off at runtime.
 
     Flipping `browser.ipProtection.userEnabled` alone only changes the
-    persisted UI toggle, the proxy doesn't actually start. We also call
+    UI toggle, the proxy doesn't actually start. We also call
     IPPProxyManager.start()/stop() the same way the panel UI does.
     No sign-in is needed: the Firefox Account auth provider is replaced by a
     local stub (see installLocalAuthProvider below).
@@ -588,7 +540,7 @@ def collect_proxy_info(driver: webdriver.Firefox) -> dict | None:
 
 def disable_http_cache(driver: webdriver.Firefox) -> None:
     """Disable the disk+memory HTTP cache so every request is a live network
-    response. Without this the persistent profile serves/revalidates responses
+    response. Without this Firefox serves/revalidates responses
     from cache, which skips the live Alt-Svc processing path and pins requests
     to the cached (h2) connection, masking the h3 (connect-udp) inner route.
     """
@@ -730,19 +682,16 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
         qs.append(f"label={urllib.parse.quote(label)}")
     qs.append(f"api={urllib.parse.quote(API)}")
     url = base_url + "?" + "&".join(qs)
-    scrub_profile_test_stubs()
     # Set the h3 pref at launch (before any connection) so the proxy comes up on
     # the intended transport: h2 CONNECT when h3 is disabled, h3/connect-udp when
-    # enabled. Set explicitly every run so a value persisted by a prior
-    # disable_h3 run can't leak in.
+    # enabled.
     prefs = {
         "network.http.http3.enable": not disable_h3,
         "browser.ipProtection.override.serverlist":
             serverlist(h3=not disable_h3),
         # The server advertises h3 on the same host the non-h3 configs use
-        # (there's no separate h3-only endpoint), and the profile remembers
-        # Alt-Svc mappings across runs. So honor Alt-Svc only on runs meant to
-        # reach the origin over h3. This doesn't affect the hop to the proxy,
+        # (there's no separate h3-only endpoint), so honor Alt-Svc only on runs
+        # meant to reach the origin over h3. This doesn't affect the hop to the proxy,
         # which doesn't use Alt-Svc.
         "network.http.altsvc.enabled": h3,
         # qlog writes every packet to $TMPDIR (GBs per matrix run) and costs
@@ -757,8 +706,7 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
     try:
         print(f"Expecting: {expected}")
         print(f"Serving {url}")
-        # Always flip the VPN toggle to the requested state, the persisted
-        # profile may have left it on from a previous run.
+        # Flip the VPN toggle to the requested state.
         set_ip_protection(driver, vpn)
         if vpn or h3:
             disable_http_cache(driver)
@@ -781,7 +729,6 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
                 prof_tmp = None
     finally:
         driver.quit()
-        forget_prefs((extra_prefs or {}).keys())
     if label:
         result["config"] = label
     result["bench"] = {"server": f"{netsim.SERVER}:{SERVER_PORT}",
@@ -947,7 +894,6 @@ def main() -> None:
     RESULTS = (args.results_dir or RESULTS_ROOT / utc_timestamp()).resolve()
     CACHE.mkdir(exist_ok=True)
     RESULTS.mkdir(parents=True, exist_ok=True)
-    PROFILE.mkdir(exist_ok=True)
 
     check_bench()
     firefox = resolve_firefox(args)

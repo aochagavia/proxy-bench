@@ -121,8 +121,7 @@ def main() -> None:
         or firefox_driver.RESULTS_ROOT / f"latency-under-load-{firefox_driver.utc_timestamp()}"
     ).resolve()
     firefox_driver.RESULTS.mkdir(parents=True, exist_ok=True)
-    for d in (firefox_driver.CACHE, firefox_driver.PROFILE):
-        d.mkdir(exist_ok=True)
+    firefox_driver.CACHE.mkdir(exist_ok=True)
     # Inherited by geckodriver, and from it by Firefox.
     os.environ.update(dict(args.env))
 

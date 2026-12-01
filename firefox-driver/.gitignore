@@ -3,7 +3,5 @@ __pycache__/
 *.pyc
 # Downloaded Firefox builds and geckodriver.
 /.cache/
-# The persistent Firefox profile
-/profile/
 # Run results
 /results/

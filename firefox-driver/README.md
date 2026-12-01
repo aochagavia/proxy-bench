@@ -42,7 +42,7 @@ The available configurations to run are:
 
 ## Comparing two sets of runs (`compare.py`)
 
-It is recommended to use `--repeat 5` to gather enough samples when comparing results.
+It is recommended to use `--repeat 3` to gather enough samples when comparing results.
 
 ## Latency under load probe (`latency_under_load.py`)
 
