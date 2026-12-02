@@ -11,8 +11,10 @@ number counts once, so one bad run can't drag a config's figure the way it
 would drag a mean. Runs of one config that used different Firefox builds or
 took different paths are not merged: each combination gets its own row.
 
-Layout: one explained section per path (what its runs actually did, across the
-three connection dimensions), then a compact metrics table, then the graphs.
+Layout, most important first: warnings (anything that makes the numbers
+suspect), the speed test metrics, packet loss, the graphs, one explained card
+per path (what its runs actually did, across the three connection dimensions),
+and an appendix on how to read the report.
 """
 
 from __future__ import annotations
@@ -100,13 +102,13 @@ def scenario_name(r: dict) -> str:
     return f"{state['name']} ({delays})"
 
 
-def group_runs(runs: list[dict]) -> list[dict]:
+def group_runs(runs: list[dict], warnings: list[str]) -> list[dict]:
     """Group runs by config.
 
     Runs of one config are merged only if they took the same path, used the
     same build and ran in the same network scenario. Otherwise each
     combination is its own group, named after what sets it apart, and a
-    warning says so: merging, say, a 157 and a 163 run would make a median of
+    warning (appended to `warnings`) says so: merging, say, a 157 and a 163 run would make a median of
     two different things."""
     groups: dict[tuple[str, str, str, str], list[dict]] = defaultdict(list)
     for r in runs:
@@ -117,11 +119,11 @@ def group_runs(runs: list[dict]) -> list[dict]:
         by_config[key[0]].append(key)
     for config, keys in sorted(by_config.items(), key=lambda kv: config_order(kv[0])):
         if len(keys) > 1:
-            print(f"warning: runs of {config} differ in path, build or network "
-                  f"scenario, so they are shown as {len(keys)} separate rows: "
-                  + "; ".join(f"{name}, {build}, {scenario}"
-                              for _, name, build, scenario in sorted(keys)),
-                  file=sys.stderr)
+            warnings.append(
+                f"Runs of {config} differ in path, build or network scenario, "
+                f"so they are shown as {len(keys)} separate rows: "
+                + "; ".join(f"{name}, {build}, {scenario}"
+                            for _, name, build, scenario in sorted(keys)))
     out = []
     for key in sorted(groups, key=lambda k: (config_order(k[0]), k[1:])):
         config, name, build, scenario = key
@@ -135,6 +137,30 @@ def group_runs(runs: list[dict]) -> list[dict]:
                     "scenario": scenario, "facts": groups[key][0]["facts"],
                     "runs": groups[key]})
     return out
+
+
+def run_warnings(groups: list[dict]) -> list[str]:
+    """Problems in the runs themselves: missing headline numbers, and packet
+    loss that could not be fully measured."""
+    out = []
+    for g in groups:
+        for r in g["runs"]:
+            where = f"{g['name']}, run {r['file']}"
+            missing = [k for k in ("download", "upload")
+                       if run_metric(r, k) is None]
+            if missing:
+                out.append(f"{where}: no {' or '.join(missing)} result.")
+            for e in r["loss"].get("errors", []):
+                out.append(f"{where}: packet loss measurement error: {e}")
+    return out
+
+
+def warnings_section(warnings: list[str]) -> str:
+    if not warnings:
+        return ""
+    items = "".join(f"<li>{html.escape(w)}</li>" for w in warnings)
+    return (f"<h2>Warnings ({len(warnings)})</h2>"
+            f"<div class='warnings'><ul>{items}</ul></div>")
 
 
 def fmt_bytes(n: float) -> str:
@@ -284,11 +310,6 @@ def metrics_table(groups: list[dict]) -> str:
         for g in groups
     )
     table = f"<table><thead><tr>{thead}</tr></thead><tbody>{rows}</tbody></table>"
-    if any(len(g["runs"]) > 1 for g in groups):
-        table += ("<p class='note'>Each figure is the median across a path's "
-                  "runs of that run's own number, with the range across runs "
-                  "below it (left out when all runs agree). Use <code>compare.py</code> to tell whether two "
-                  "sets of runs really differ.</p>")
     return table
 
 
@@ -296,17 +317,13 @@ def loss_table(groups: list[dict]) -> str:
     """Packet loss per path (see loss.py): the share of packets the senders
     declared lost in each direction, and the kernel's drop and retransmission
     counters, which say where drops happened."""
-    runs_with_loss = [r for g in groups for r in g["runs"] if r.get("loss")]
-    if not runs_with_loss:
-        return ""
-
     def pct(direction: str, key: str):
         """The median share across runs, followed by each hop's when the path
         has a sender per hop (TCP over CONNECT)."""
         def cell(g: dict) -> str:
             vals, per_hop = [], {}
             for r in g["runs"]:
-                dl = loss.direction_loss(r.get("loss") or {}, direction)
+                dl = loss.direction_loss(r["loss"], direction)
                 if dl:
                     vals.append(100 * dl[key])
                     for seg in dl["segments"]:
@@ -314,14 +331,14 @@ def loss_table(groups: list[dict]) -> str:
                             100 * seg[key] / seg["sent"])
             out = fmt_agg(vals, 1.0, 3)
             if len(per_hop) > 1:
-                out += "<br><span class='range'>" + " · ".join(
+                out += "<br><div class='range'>" + " <br> ".join(
                     f"{html.escape(h)}: {statistics.median(v):.3f}"
-                    for h, v in sorted(per_hop.items())) + "</span>"
+                    for h, v in sorted(per_hop.items())) + "</div>"
             return out
         return cell
 
     def kernel(g: dict) -> str:
-        per_run = [loss.kernel_events(r["loss"]) for r in g["runs"] if r.get("loss")]
+        per_run = [loss.kernel_events(r["loss"]) for r in g["runs"]]
         names = sorted({k for events in per_run for k in events})
         if not names:
             return "none"
@@ -330,50 +347,27 @@ def loss_table(groups: list[dict]) -> str:
             for k in names)
 
     def errors(g: dict) -> str:
-        errs = [e for r in g["runs"] for e in (r.get("loss") or {}).get("errors", [])]
+        errs = [e for r in g["runs"] for e in r["loss"].get("errors", [])]
         return "<br>".join(html.escape(e) for e in errs) or "-"
 
     cols = [
         ("Path", lambda g: html.escape(g["name"])),
         ("Upload lost (%)", pct("upload", "lost")),
-        ("Upload spurious (%)", pct("upload", "spurious")),
+        ("Upload spurious retransmits (%)", pct("upload", "spurious")),
         ("Download lost (%)", pct("download", "lost")),
-        ("Download spurious (%)", pct("download", "spurious")),
+        ("Download spurious retransmits (%)", pct("download", "spurious")),
         ("Kernel drops / TCP retransmissions", kernel),
     ]
-    if any((r.get("loss") or {}).get("errors") for r in runs_with_loss):
+    if any(r["loss"].get("errors") for g in groups for r in g["runs"]):
         cols.append(("Measurement errors", errors))
     thead = "".join(f"<th>{html.escape(n)}</th>" for n, _ in cols)
     rows = "".join(
         "<tr>" + "".join(f"<td>{fn(g)}</td>" for _, fn in cols) + "</tr>"
         for g in groups)
     return (
-        "<h2>Packet loss</h2>"
+        "<h2>Packet loss results</h2>"
         f"<table><thead><tr>{thead}</tr></thead><tbody>{rows}</tbody></table>"
-        "<p class='note'><b>Upload / download lost</b>: the packets the senders "
-        "declared lost, as a share of the packets they sent (median across "
-        "runs): Firefox's (neqo, or TCP via <code>ss</code>) and the proxy's "
-        "TCP connections to the server for uploads, the server's and proxy's "
-        "(quicly, or TCP via <code>tcp_info</code>) for downloads. Over MASQUE, "
-        "the inner connection runs end to end, so it counts loss on both hops "
-        "and inside the proxy. Over CONNECT, TCP ends at the proxy, so each hop "
-        "has its own sender: the path's share combines the hops', shown below "
-        "it. Firefox's TCP figures only cover the connections still open at "
-        "the end of the run. "
-        "<b>Spurious</b>: packets declared lost but acknowledged later, or "
-        "TCP retransmissions the peer reported as duplicates (DSACK); they "
-        "are left out of the lost share, and point at loss detection firing "
-        "too early (e.g. on reordering) rather than at drops. "
-        "<b>Kernel drops / TCP retransmissions</b>: counter increases during the "
-        "run in each network namespace (one value per run). Firefox's are its "
-        "namespace's, which is the host's, so other traffic on the host can "
-        "add to them. The UDP and link counters count skbs, which with GSO and "
-        "GRO are batches of up to tens of packets, so they tell where packets "
-        "were dropped rather than how many. <code>RetransSegs</code> is not "
-        "loss as such: it includes tail loss probes and spurious "
-        "retransmissions, of which <code>TCPDSACKRecv</code> counts the ones "
-        "the peer reported. Details per connection are in each run's JSON, under "
-        "<code>loss</code>.</p>")
+        "<p class='note'>Note: over HTTP CONNECT, the proxy establishes an independent TCP connection to the origin, so we track loss for both the <code>firefox-proxy</code> and the <code>proxy-origin</code> connections.</p>")
 
 
 def fig_runs(groups: list[dict]) -> go.Figure:
@@ -428,7 +422,7 @@ def fig_latency_boxes(groups: list[dict]) -> go.Figure:
     # Same ttfb samples the metrics table takes each run's median of, pooled
     # across the path's runs.
     buckets = [
-        ("unloaded",        "idle"),
+        ("idle",        "idle"),
         ("during download", "download"),
         ("during upload",   "upload"),
     ]
@@ -461,6 +455,7 @@ STYLE = """
   --rule: #eeeeee; --border: #cccccc; --th-bg: #f4f4f4;
   --card-border: #ddddee; --card-accent: #4a90d9; --card-bg: #fafcff;
   --code-bg: #eeeeff;
+  --warn-border: #f0d9a8; --warn-accent: #d98c00; --warn-bg: #fff8e8;
   --chart-ink: #191919; --chart-ink-2: #666666;
   --chart-grid: #e7e7e7; --chart-axis: #c2c2c2;
   --series-1: #257de0; --series-2: #f47230; --series-3: #00b894;
@@ -473,6 +468,7 @@ STYLE = """
     --rule: #303030; --border: #474747; --th-bg: #242424;
     --card-border: #353a44; --card-accent: #338ced; --card-bg: #1f2227;
     --code-bg: #2b2d3a;
+    --warn-border: #5a4a26; --warn-accent: #d28e05; --warn-bg: #2a2418;
     --chart-ink: #efefef; --chart-ink-2: #9c9c9c;
     --chart-grid: #303030; --chart-axis: #474747;
     --series-1: #338ced; --series-2: #e76624; --series-3: #00a888;
@@ -506,6 +502,10 @@ details.run dl { display: grid; grid-template-columns: max-content 1fr;
 details.run dt { font-weight: 600; color: var(--ink-2); }
 details.run dd { margin: 0; font-family: ui-monospace, monospace; font-size: .92em; }
 code { background: var(--code-bg); padding: 0 .25em; border-radius: 3px; }
+.toc { margin: .4em 0 0; }
+.warnings { border: 1px solid var(--warn-border); border-left: 4px solid var(--warn-accent);
+            border-radius: 5px; background: var(--warn-bg); padding: .2em 1.1em; }
+.warnings li { margin: .3em 0; }
 """
 
 SERIES_SLOTS = 8  # number of --series-* custom properties in STYLE
@@ -568,20 +568,28 @@ def main() -> None:
     runs = load_runs(results)
     if not runs:
         raise SystemExit(f"no JSON runs in {results}/")
+    no_loss = [r["file"] for r in runs if not r.get("loss")]
+    if no_loss:
+        raise SystemExit(f"no packet loss data in {', '.join(no_loss)}; "
+                         "every run needs it")
 
-    groups = group_runs(runs)
+    warnings: list[str] = []
+    groups = group_runs(runs, warnings)
+    warnings += run_warnings(groups)
 
     figs = [
-        fig_bandwidth_boxes(groups, "downloadBandwidthPoints", "Download by transfer size"),
-        fig_bandwidth_boxes(groups, "uploadBandwidthPoints",   "Upload by transfer size"),
+        fig_bandwidth_boxes(groups, "downloadBandwidthPoints", "Download throughput by transfer size"),
+        fig_bandwidth_boxes(groups, "uploadBandwidthPoints",   "Upload throughput by transfer size"),
         fig_latency_boxes(groups),
         # Last: a sanity check
         fig_runs(groups),
     ]
     if len(groups) > SERIES_SLOTS:
-        print(f"warning: {len(groups)} paths but only {SERIES_SLOTS} chart "
-              "colors; paths past the 8th reuse colors (the legend still "
-              "names them)", file=sys.stderr)
+        warnings.append(f"{len(groups)} paths but only {SERIES_SLOTS} chart "
+                        f"colors; paths past the {SERIES_SLOTS}th reuse colors "
+                        "(the legend still names them).")
+    for w in warnings:
+        print(f"warning: {w}", file=sys.stderr)
     # The figures are drawn by CHART_SCRIPT rather than plotly's own to_html
     # snippets, so they come up in the reader's theme on the first paint
     # instead of being restyled after.
@@ -599,39 +607,36 @@ def main() -> None:
 
     html_out = (
         "<!doctype html><html><head><meta charset='utf-8'>"
-        "<title>firefox-driver report</title>"
+        "<title>Performance report</title>"
         f"<style>{STYLE}</style></head><body>"
-        "<h1>firefox-driver</h1>"
+        "<h1>Performance report</h1>"
+        "<p class='toc'><a href='#what-is-this'>What is this?</a></p>"
+        + warnings_section(warnings)
+        + "<h2>Speed test results</h2>" + metrics_table(groups)
+        + loss_table(groups)
+        + "<h2>Measurement distribution</h2>"
+        + "<p class='note'>Note: not all sizes/paths have a box below. Firstly, download and upload use different transfer sizes (download uses 100 kB to 250 MB, upload uses 100 kB to 50 MB). Secondly, the speed test library caps the time spent per transfer size and adaptively skips the larger sizes once its running bandwidth estimate says they would exceed that budget. That means so slower paths collect no samples for the big sizes, and even fast paths sometimes drop the very largest.</p>"
+        + "".join(graphs)
+        + f"<h2>Connection paths compared ({len(groups)}"
+        f"{f', {len(runs)} runs' if len(runs) > len(groups) else ''})</h2>"
+        + run_sections(groups)
+        + "<h2 id='what-is-this'>Appendix: what is this report?</h2>"
         "<p>firefox-driver drives "
         "Firefox to run the "
         "<a href='https://github.com/cloudflare/speedtest'>@cloudflare/speedtest</a> "
         "library against a self-hosted speed test server under different "
         "connection paths, both directly and through Firefox's in-browser IP "
         "protection proxy (pointed at a self-hosted proxy), and records "
-        "throughput, latency, and jitter. Each section below is one path, "
-        "measured over one or more runs; it explains how Firefox reached the "
-        "proxy "
+        "throughput, latency, and jitter. Each row in the tables, color in the "
+        "graphs, and card under <i>Connection paths compared</i> is one path, "
+        "measured over one or more runs; the card explains how Firefox reached "
+        "the proxy "
         "(<a href='https://www.rfc-editor.org/rfc/rfc9113'>HTTP/2</a> vs "
         "<a href='https://www.rfc-editor.org/rfc/rfc9114'>HTTP/3</a>), how the "
         "proxy reached the origin "
         "(<a href='https://www.rfc-editor.org/rfc/rfc9110#section-9.3.6'>CONNECT</a> "
         "vs <a href='https://www.rfc-editor.org/rfc/rfc9298'>MASQUE connect-udp</a>), "
         "and the HTTP version negotiated with the origin.</p>"
-        f"<h2>Connection paths compared ({len(groups)}"
-        f"{f', {len(runs)} runs' if len(runs) > len(groups) else ''})</h2>"
-        + run_sections(groups)
-        + "<hr>" + metrics_table(groups)
-        + loss_table(groups)
-        + "<p class='note'>Why some sizes/paths have no box below: (1) download "
-        "and upload measure different transfer-size sets (download 100 kB to "
-        "250 MB, upload 100 kB to 50 MB), so a size in one chart need not appear "
-        "in the other; (2) the speed test library caps the time spent per "
-        "transfer size and adaptively skips the larger sizes once its running "
-        "bandwidth estimate says they would exceed that budget, so slower paths "
-        "(most visibly MASQUE) collect no samples for the big sizes, and even "
-        "fast paths sometimes drop the very largest. With several runs per path, "
-        "each box pools the transfers of all of them.</p>"
-        + "".join(graphs)
         + chart_script
         + "</body></html>"
     )
