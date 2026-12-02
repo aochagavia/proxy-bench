@@ -40,6 +40,8 @@ The available configurations to run are:
 | `proxy-h3connect` | HTTP/3 to the proxy, CONNECT tunnel, HTTP/2 to the origin |
 | `proxy-h3masque` | HTTP/3 to the proxy, MASQUE (connect-udp) tunnel, HTTP/3 to the origin |
 
+Note that we also record connection statistics, like packet loss and spurious retransmits. The data can be found under `loss` in its JSON (see [`loss.py`](loss.py) for the format), and `report.py` summarizes it in a table.
+
 ## Comparing two sets of runs (`compare.py`)
 
 It is recommended to use `--repeat 3` to gather enough samples when comparing results.

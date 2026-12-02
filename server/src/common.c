@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <float.h>
+#include <inttypes.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -10,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 #include <openssl/err.h>
@@ -118,24 +121,28 @@ const char *bench_http_version(int version)
     }
 }
 
-const char *bench_peer_addr(h2o_conn_t *conn, char *buf, size_t bufsz)
+static const char *format_sockaddr(const struct sockaddr *sa, socklen_t salen, char *buf, size_t bufsz)
 {
-    struct sockaddr_storage ss;
-    socklen_t sslen;
     char host[NI_MAXHOST];
 
-    if ((sslen = conn->callbacks->get_peername(conn, (void *)&ss)) == 0 ||
-        h2o_socket_getnumerichost((void *)&ss, sslen, host) == SIZE_MAX) {
+    if (salen == 0 || h2o_socket_getnumerichost(sa, salen, host) == SIZE_MAX) {
         snprintf(buf, bufsz, "?");
         return buf;
     }
-    int32_t port = h2o_socket_getport((void *)&ss);
-    if (ss.ss_family == AF_INET6) {
+    int32_t port = h2o_socket_getport(sa);
+    if (sa->sa_family == AF_INET6) {
         snprintf(buf, bufsz, "[%s]:%d", host, (int)port);
     } else {
         snprintf(buf, bufsz, "%s:%d", host, (int)port);
     }
     return buf;
+}
+
+const char *bench_peer_addr(h2o_conn_t *conn, char *buf, size_t bufsz)
+{
+    struct sockaddr_storage ss;
+    socklen_t sslen = conn->callbacks->get_peername(conn, (void *)&ss);
+    return format_sockaddr((void *)&ss, sslen, buf, bufsz);
 }
 
 double bench_ms_since(struct timeval since)
@@ -145,11 +152,16 @@ double bench_ms_since(struct timeval since)
     return (now.tv_sec - since.tv_sec) * 1000.0 + (now.tv_usec - since.tv_usec) / 1000.0;
 }
 
+/* the stats listener's unix socket (see start_stats_listener), removed on exit */
+static const char *stats_socket_path;
+
 static void on_terminate(int signo)
 {
     /* async-signal-safe exit; nothing to flush as logging uses write(2) */
     static const char msg[] = "terminating\n";
     (void)!write(STDOUT_FILENO, msg, sizeof(msg) - 1);
+    if (stats_socket_path != NULL)
+        unlink(stats_socket_path);
     _exit(0);
 }
 
@@ -412,13 +424,330 @@ static quicly_error_t generate_resumption_token(quicly_generate_resumption_token
 
 static quicly_generate_resumption_token_t resumption_token_generator = {generate_resumption_token};
 
+/* ---------------------------------------------------------------------------------------------------------------------------- */
+/* per-connection stats (GET /__stats on the stats listener): quicly's counters for the HTTP/3 connections, and the kernel's
+ * tcp_info for the TCP connections (accepted ones, and the ones the proxy opens to origins for CONNECT) */
+
+/* The connections GET /__stats can report: a ring indexed by id, so it holds the most recent MAX_TRACKED_CONNS. A connection still
+ * open when its slot is reused is no longer reported. */
+#define MAX_TRACKED_CONNS 1024
+
+enum tracked_transport_t { TRACKED_QUIC = 1, TRACKED_TCP };
+
+union tracked_stats_t {
+    quicly_stats_t quic;
+    struct tcp_info tcp;
+};
+
+struct tracked_conn_t {
+    uint64_t id; /* 0 = unused slot */
+    enum tracked_transport_t transport;
+    int outgoing; /* opened by this program (the proxy's TCP connections to origins), rather than accepted */
+    void *handle; /* the h2o_quic_conn_t (QUIC) or h2o_socket_t (TCP), NULL once closed */
+    char peer[NI_MAXHOST + 8];
+    uint64_t opened_at_ms, closed_at_ms; /* ms since the epoch; closed_at_ms is 0 while open */
+    int has_final_stats;
+    union tracked_stats_t final_stats; /* the counters at close */
+};
+
+static struct tracked_conn_t tracked_conns[MAX_TRACKED_CONNS];
+static uint64_t next_conn_id = 1;
+static h2o_http3_conn_callbacks_t tracked_conn_callbacks; /* H2O_HTTP3_CONN_CALLBACKS, with destroy_connection wrapped */
+/* the TCP port of the listener, which tells accepted TCP connections from outgoing ones */
+static unsigned short tracked_listen_port;
+
+static uint64_t now_ms(void)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (uint64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}
+
+static struct tracked_conn_t *track_conn(enum tracked_transport_t transport, void *handle)
+{
+    struct tracked_conn_t *t = &tracked_conns[next_conn_id % MAX_TRACKED_CONNS];
+    *t = (struct tracked_conn_t){.id = next_conn_id++, .transport = transport, .handle = handle, .opened_at_ms = now_ms()};
+    return t;
+}
+
+static struct tracked_conn_t *find_tracked_conn(void *handle)
+{
+    for (size_t i = 0; i != MAX_TRACKED_CONNS; ++i) {
+        struct tracked_conn_t *t = &tracked_conns[i];
+        if (t->id != 0 && t->handle == handle)
+            return &tracked_conns[i];
+    }
+    return NULL;
+}
+
+static void track_quic_conn(h2o_quic_conn_t *conn, quicly_address_t *peer)
+{
+    struct tracked_conn_t *t = track_conn(TRACKED_QUIC, conn);
+    socklen_t salen = peer->sa.sa_family == AF_INET6 ? sizeof(peer->sin6) : sizeof(peer->sin);
+    format_sockaddr(&peer->sa, salen, t->peer, sizeof(t->peer));
+}
+
+static void on_tracked_conn_destroy(h2o_quic_conn_t *conn)
+{
+    struct tracked_conn_t *t = find_tracked_conn(conn);
+    if (t != NULL) {
+        t->handle = NULL;
+        t->closed_at_ms = now_ms();
+        t->has_final_stats = conn->quic != NULL && quicly_get_stats(conn->quic, &t->final_stats.quic) == 0;
+        if (t->has_final_stats) {
+            quicly_stats_t *s = &t->final_stats.quic;
+            bench_log("quic-conn-closed id=%" PRIu64 " peer=%s packets_sent=%" PRIu64 " packets_lost=%" PRIu64
+                      " packets_late_acked=%" PRIu64 " packets_received=%" PRIu64 " ptos=%" PRIu64 " smoothed_rtt_ms=%.3f",
+                      t->id, t->peer, s->num_packets.sent, s->num_packets.lost, s->num_packets.late_acked,
+                      s->num_packets.received, s->num_ptos, s->rtt.smoothed);
+        }
+    }
+    H2O_HTTP3_CONN_CALLBACKS.super.destroy_connection(conn);
+}
+
+static int getsockopt_int(int fd, int level, int name)
+{
+    int v = -1;
+    socklen_t len = sizeof(v);
+    return getsockopt(fd, level, name, &v, &len) == 0 ? v : -1;
+}
+
+/* the peer of a TCP socket, once it is connected (an outgoing one isn't when it is created) */
+static void fill_tcp_peer(struct tracked_conn_t *t, int fd)
+{
+    struct sockaddr_storage ss;
+    socklen_t sslen = sizeof(ss);
+    if (t->peer[0] == '\0' && fd != -1 && getpeername(fd, (void *)&ss, &sslen) == 0)
+        format_sockaddr((void *)&ss, sslen, t->peer, sizeof(t->peer));
+}
+
+static int get_tcp_info(int fd, struct tcp_info *ti)
+{
+    socklen_t len = sizeof(*ti);
+    memset(ti, 0, sizeof(*ti)); /* fields the kernel doesn't know stay zero */
+    return fd != -1 && getsockopt(fd, IPPROTO_TCP, TCP_INFO, ti, &len) == 0;
+}
+
+/* h2o_socket_on_create_hook: tracks the TCP connections (but not the listeners, nor the stats listener's unix socket connections) */
+static void on_socket_create(h2o_socket_t *sock)
+{
+    int fd = h2o_socket_get_fd(sock), domain = getsockopt_int(fd, SOL_SOCKET, SO_DOMAIN);
+    if (getsockopt_int(fd, SOL_SOCKET, SO_TYPE) != SOCK_STREAM || !(domain == AF_INET || domain == AF_INET6) ||
+        getsockopt_int(fd, SOL_SOCKET, SO_ACCEPTCONN) != 0)
+        return;
+    struct sockaddr_storage ss;
+    socklen_t sslen = sizeof(ss);
+    if (getsockname(fd, (void *)&ss, &sslen) != 0)
+        return;
+    int32_t local_port = h2o_socket_getport((void *)&ss);
+    struct tracked_conn_t *t = track_conn(TRACKED_TCP, sock);
+    t->outgoing = local_port != tracked_listen_port;
+    fill_tcp_peer(t, fd);
+}
+
+/* h2o_socket_on_dispose_hook: saves the final tcp_info of a tracked TCP connection */
+static void on_socket_dispose(h2o_socket_t *sock)
+{
+    struct tracked_conn_t *t = find_tracked_conn(sock);
+    if (t == NULL || t->transport != TRACKED_TCP)
+        return;
+    int fd = h2o_socket_get_fd(sock);
+    fill_tcp_peer(t, fd);
+    t->handle = NULL;
+    t->closed_at_ms = now_ms();
+    t->has_final_stats = get_tcp_info(fd, &t->final_stats.tcp);
+    if (t->has_final_stats) {
+        struct tcp_info *ti = &t->final_stats.tcp;
+        bench_log("tcp-conn-closed id=%" PRIu64 " peer=%s outgoing=%d data_segs_out=%" PRIu32 " total_retrans=%" PRIu32
+                  " dsack_dups=%" PRIu32 " data_segs_in=%" PRIu32 " rtt_ms=%.3f",
+                  t->id, t->peer, t->outgoing, ti->tcpi_data_segs_out, ti->tcpi_total_retrans, ti->tcpi_dsack_dups,
+                  ti->tcpi_data_segs_in, ti->tcpi_rtt / 1000.0);
+    }
+}
+
+static void write_quicly_stats(FILE *fp, const quicly_stats_t *s)
+{
+    /* RTTs are in milliseconds (the minimum is null until the first sample), cwnd in bytes; everything else is one of quicly's
+     * counters, named as quicly names them */
+    fputs("{\"rtt.minimum\":", fp);
+    if (s->rtt.minimum == FLT_MAX) {
+        fputs("null", fp);
+    } else {
+        fprintf(fp, "%.3f", s->rtt.minimum);
+    }
+    fprintf(fp, ",\"rtt.smoothed\":%.3f,\"rtt.variance\":%.3f,\"cc.cwnd\":%" PRIu32 ",\"cc.num-loss-episodes\":%" PRIu32,
+            s->rtt.smoothed, s->rtt.variance, s->cc.cwnd, s->cc.num_loss_episodes);
+#define WRITE_COUNTER(field, name) fprintf(fp, ",\"" name "\":%" PRIu64, (uint64_t)s->field);
+    QUICLY_STATS_FOREACH_COUNTERS(WRITE_COUNTER);
+#undef WRITE_COUNTER
+    fputc('}', fp);
+}
+
+static void write_tcp_info(FILE *fp, const struct tcp_info *ti)
+{
+    /* tcp_info's fields without the tcpi_ prefix, as `ss -ti` names most of them; RTTs are in milliseconds, cwnd in segments */
+    fprintf(fp,
+            "{\"state\":%u,\"ca_state\":%u,\"rtt\":%.3f,\"rttvar\":%.3f,\"min_rtt\":%.3f,\"snd_cwnd\":%" PRIu32
+            ",\"snd_ssthresh\":%" PRIu32 ",\"snd_mss\":%" PRIu32 ",\"reordering\":%" PRIu32 ",\"segs_out\":%" PRIu32
+            ",\"segs_in\":%" PRIu32 ",\"data_segs_out\":%" PRIu32 ",\"data_segs_in\":%" PRIu32 ",\"total_retrans\":%" PRIu32
+            ",\"lost\":%" PRIu32 ",\"dsack_dups\":%" PRIu32 ",\"reord_seen\":%" PRIu32 ",\"rcv_ooopack\":%" PRIu32
+            ",\"total_rto\":%u,\"total_rto_recoveries\":%u,\"bytes_sent\":%" PRIu64 ",\"bytes_retrans\":%" PRIu64
+            ",\"bytes_acked\":%" PRIu64 ",\"bytes_received\":%" PRIu64 "}",
+            ti->tcpi_state, ti->tcpi_ca_state, ti->tcpi_rtt / 1000.0, ti->tcpi_rttvar / 1000.0, ti->tcpi_min_rtt / 1000.0,
+            ti->tcpi_snd_cwnd, ti->tcpi_snd_ssthresh, ti->tcpi_snd_mss, ti->tcpi_reordering, ti->tcpi_segs_out, ti->tcpi_segs_in,
+            ti->tcpi_data_segs_out, ti->tcpi_data_segs_in, ti->tcpi_total_retrans, ti->tcpi_lost, ti->tcpi_dsack_dups,
+            ti->tcpi_reord_seen, ti->tcpi_rcv_ooopack, (unsigned)ti->tcpi_total_rto, (unsigned)ti->tcpi_total_rto_recoveries,
+            (uint64_t)ti->tcpi_bytes_sent, (uint64_t)ti->tcpi_bytes_retrans, (uint64_t)ti->tcpi_bytes_acked,
+            (uint64_t)ti->tcpi_bytes_received);
+}
+
+/* the value of `since` in the query string, or 0 */
+static uint64_t parse_since_param(h2o_req_t *req)
+{
+    if (req->query_at == SIZE_MAX)
+        return 0;
+    h2o_iovec_t query = h2o_iovec_init(req->path.base + req->query_at + 1, req->path.len - req->query_at - 1);
+    const char *p = query.base, *end = query.base + query.len;
+    while (p < end) {
+        const char *amp = memchr(p, '&', end - p), *param_end = amp != NULL ? amp : end;
+        if (param_end - p > 6 && memcmp(p, "since=", 6) == 0)
+            return strtoull(h2o_strdup(&req->pool, p + 6, param_end - p - 6).base, NULL, 10);
+        p = param_end + 1;
+    }
+    return 0;
+}
+
+static void write_tracked_conn(FILE *fp, struct tracked_conn_t *t)
+{
+    fprintf(fp, "{\"id\":%" PRIu64 ",\"transport\":\"%s\",\"outgoing\":%s,", t->id, t->transport == TRACKED_QUIC ? "quic" : "tcp",
+            t->outgoing ? "true" : "false");
+    union tracked_stats_t live;
+    int has_stats = 0;
+    if (t->handle != NULL) {
+        if (t->transport == TRACKED_QUIC) {
+            h2o_quic_conn_t *conn = t->handle;
+            has_stats = conn->quic != NULL && quicly_get_stats(conn->quic, &live.quic) == 0;
+        } else {
+            int fd = h2o_socket_get_fd(t->handle);
+            fill_tcp_peer(t, fd);
+            has_stats = get_tcp_info(fd, &live.tcp);
+        }
+    } else if (t->has_final_stats) {
+        live = t->final_stats;
+        has_stats = 1;
+    }
+    fprintf(fp, "\"peer\":\"%s\",\"open\":%s,\"opened_at_ms\":%" PRIu64 ",\"closed_at_ms\":", t->peer[0] ? t->peer : "?",
+            t->handle != NULL ? "true" : "false", t->opened_at_ms);
+    if (t->closed_at_ms != 0) {
+        fprintf(fp, "%" PRIu64, t->closed_at_ms);
+    } else {
+        fputs("null", fp);
+    }
+    fputs(",\"stats\":", fp);
+    if (!has_stats) {
+        fputs("null", fp);
+    } else if (t->transport == TRACKED_QUIC) {
+        write_quicly_stats(fp, &live.quic);
+    } else {
+        write_tcp_info(fp, &live.tcp);
+    }
+    fputc('}', fp);
+}
+
+static int on_req_stats(h2o_handler_t *self, h2o_req_t *req)
+{
+    if (!h2o_memis(req->method.base, req->method.len, H2O_STRLIT("GET")))
+        return -1;
+    uint64_t since = parse_since_param(req);
+
+    char *body = NULL;
+    size_t len = 0;
+    FILE *fp = open_memstream(&body, &len);
+    if (fp == NULL)
+        return -1;
+    fprintf(fp, "{\"program\":\"%s\",\"pid\":%d,\"now_ms\":%" PRIu64 ",\"next_id\":%" PRIu64 ",\"connections\":[", log_name,
+            (int)getpid(), now_ms(), next_conn_id);
+    uint64_t first_id = next_conn_id > MAX_TRACKED_CONNS ? next_conn_id - MAX_TRACKED_CONNS : 1;
+    if (first_id <= since)
+        first_id = since < next_conn_id ? since + 1 : next_conn_id; /* since may be UINT64_MAX */
+    const char *sep = "";
+    for (uint64_t id = first_id; id < next_conn_id; ++id) {
+        struct tracked_conn_t *t = &tracked_conns[id % MAX_TRACKED_CONNS];
+        if (t->id != id)
+            continue;
+        fputs(sep, fp);
+        write_tracked_conn(fp, t);
+        sep = ",";
+    }
+    fputs("]}\n", fp);
+    fclose(fp);
+
+    req->res.status = 200;
+    req->res.reason = "OK";
+    req->res.content_length = len;
+    h2o_add_header(&req->pool, &req->res.headers, H2O_TOKEN_CONTENT_TYPE, NULL, H2O_STRLIT("application/json"));
+    h2o_add_header(&req->pool, &req->res.headers, H2O_TOKEN_CACHE_CONTROL, NULL, H2O_STRLIT("no-store"));
+    h2o_send_inline(req, body, len);
+    free(body);
+    return 0;
+}
+
+static h2o_globalconf_t stats_globalconf;
+static h2o_accept_ctx_t stats_accept_ctx;
+
+static void on_stats_accept(h2o_socket_t *listener, const char *err)
+{
+    h2o_socket_t *sock;
+    if (err != NULL)
+        return;
+    while ((sock = h2o_evloop_socket_accept(listener)) != NULL)
+        h2o_accept(&stats_accept_ctx, sock);
+}
+
+static int open_unix_listener(const char *path)
+{
+    struct sockaddr_un sa = {.sun_family = AF_UNIX};
+    if (strlen(path) >= sizeof(sa.sun_path))
+        fatal("unix socket path too long: %s", path);
+    strcpy(sa.sun_path, path);
+    int fd;
+    if ((fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)) == -1)
+        fatal("socket(AF_UNIX) failed: %s", strerror(errno));
+    /* a socket left behind by an earlier run that didn't exit cleanly */
+    if (unlink(path) != 0 && errno != ENOENT)
+        fatal("failed to remove %s: %s", path, strerror(errno));
+    if (bind(fd, (void *)&sa, sizeof(sa)) != 0 || listen(fd, SOMAXCONN) != 0)
+        fatal("failed to listen on %s: %s", path, strerror(errno));
+    return fd;
+}
+
+static void start_stats_listener(h2o_context_t *ctx, const char *path)
+{
+    /* a configuration of its own, so that /__stats is served here only, and nothing else is */
+    h2o_config_init(&stats_globalconf);
+    h2o_hostconf_t *hostconf = h2o_config_register_host(&stats_globalconf, h2o_iovec_init(H2O_STRLIT("default")), 65535);
+    h2o_pathconf_t *pathconf = h2o_config_register_path(hostconf, "/__stats", 0);
+    h2o_handler_t *handler = h2o_create_handler(pathconf, sizeof(*handler));
+    handler->on_req = on_req_stats;
+    stats_accept_ctx.ctx = ctx;
+    stats_accept_ctx.hosts = stats_globalconf.hosts; /* no ssl_ctx: plain HTTP/1.1 */
+
+    int fd = open_unix_listener(path);
+    stats_socket_path = path;
+    h2o_socket_t *sock = h2o_evloop_socket_create(ctx->loop, fd, H2O_SOCKET_FLAG_DONT_READ);
+    h2o_socket_read_start(sock, on_stats_accept);
+    bench_log("serving connection stats on unix:%s (GET /__stats)", path);
+}
+
 static h2o_quic_conn_t *on_quic_accept(h2o_quic_ctx_t *_ctx, quicly_address_t *destaddr, quicly_address_t *srcaddr,
                                        quicly_decoded_packet_t *packet)
 {
     h2o_http3_server_ctx_t *ctx = (void *)_ctx;
-    h2o_http3_conn_t *conn = h2o_http3_server_accept(ctx, destaddr, srcaddr, packet, NULL, &H2O_HTTP3_CONN_CALLBACKS);
+    h2o_http3_conn_t *conn = h2o_http3_server_accept(ctx, destaddr, srcaddr, packet, NULL, &tracked_conn_callbacks);
     if (conn == NULL || conn == &h2o_http3_accept_conn_closed)
         return NULL;
+    if (&conn->super != &h2o_quic_accept_conn_decryption_failed)
+        track_quic_conn(&conn->super, srcaddr);
     return &conn->super; /* may be &h2o_quic_accept_conn_decryption_failed, which the caller handles */
 }
 
@@ -426,6 +755,14 @@ void bench_start_listeners(h2o_context_t *ctx, h2o_globalconf_t *globalconf, con
 {
     if (opts->cert_file == NULL || opts->key_file == NULL)
         fatal("--cert and --key are required");
+
+    tracked_conn_callbacks = H2O_HTTP3_CONN_CALLBACKS;
+    tracked_conn_callbacks.super.destroy_connection = on_tracked_conn_destroy;
+    if (opts->stats_socket != NULL) {
+        tracked_listen_port = opts->port;
+        h2o_socket_on_create_hook = on_socket_create;
+        h2o_socket_on_dispose_hook = on_socket_dispose;
+    }
 
     accept_ctx.ctx = ctx;
     accept_ctx.hosts = globalconf->hosts;
@@ -471,4 +808,7 @@ void bench_start_listeners(h2o_context_t *ctx, h2o_globalconf_t *globalconf, con
     h3ctx->send_retry = 0;
     h3ctx->qpack.encoder_table_capacity = 4096;
     bench_log("listening on https://%s:%u (UDP: HTTP/3)", opts->host, opts->port);
+
+    if (opts->stats_socket != NULL)
+        start_stats_listener(ctx, opts->stats_socket);
 }

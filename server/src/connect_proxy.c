@@ -22,6 +22,8 @@
 
 #define LISTEN_HOST "198.18.1.2"
 #define LISTEN_PORT 4433
+/* the stats listener (see bench_listen_opts_t), read by ../firefox-driver/loss.py */
+#define STATS_SOCKET "/tmp/proxy-bench-connect-proxy-stats.sock"
 
 /* the destinations tunnels may go to (addresses set up by netsim/netsim.py); everything else is refused */
 static const char *const allowed_destinations[] = {
@@ -271,7 +273,8 @@ int main(int argc, char **argv)
      * A client's PMTUD doesn't help, as it only sizes the client's packets. 1452 fits a 1500-byte MTU over IPv6 as well as
      * IPv4. */
     bench_listen_opts_t opts = {
-        .name = "connect-proxy", .host = LISTEN_HOST, .port = LISTEN_PORT, .cpu = -1, .initial_udp_payload = 1452};
+        .name = "connect-proxy", .host = LISTEN_HOST, .port = LISTEN_PORT, .cpu = -1, .initial_udp_payload = 1452,
+        .stats_socket = STATS_SOCKET};
 
     bench_set_log_name(opts.name);
     for (int i = 1; i < argc; ++i) {

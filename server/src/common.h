@@ -20,6 +20,10 @@ typedef struct {
     /* QUIC packet size to send before anything is known about the path, 0 = quicly's default (1280). quicly does no PMTUD: it
      * only raises this to the size of the client's largest Initial packet, and never above it later on. */
     unsigned initial_udp_payload;
+    /* path of the unix socket serving GET /__stats over plain HTTP/1.1, the per-connection QUIC and TCP stats (see
+     * bench_start_listeners); NULL = none. A unix socket, rather than a port on `host`, keeps the stats requests off the simulated
+     * links, so they don't add to the counters they report. */
+    const char *stats_socket;
 } bench_listen_opts_t;
 
 /**
@@ -41,6 +45,14 @@ void bench_register_request_logger(h2o_pathconf_t *pathconf, const char *fmt);
 
 /**
  * Sets up TLS (TCP + QUIC) and starts the TCP (HTTP/2) and UDP (HTTP/3) listeners for the given context. Must be called after `h2o_context_init`.
+ *
+ * Also starts the stats listener (plain HTTP/1.1 on the unix socket opts->stats_socket, if set), whose GET /__stats returns JSON with the
+ * counters of each connection: quicly's for the accepted HTTP/3 connections, and the kernel's tcp_info for the TCP connections
+ * (the accepted ones and the outgoing ones, such as the proxy's CONNECT tunnels to origins). It
+ * lists the open connections and the most recently closed ones (with their final counters). QUIC and TCP connections share one
+ * id sequence, and the optional `?since=ID` returns only connections with an id above ID. Each closed connection is logged as
+ * well (`quic-conn-closed ...`, `tcp-conn-closed ...`). TCP connections are seen through hooks in h2o's evloop
+ * (patches/h2o-06-socket-hooks.patch).
  */
 void bench_start_listeners(h2o_context_t *ctx, h2o_globalconf_t *globalconf, const bench_listen_opts_t *opts);
 

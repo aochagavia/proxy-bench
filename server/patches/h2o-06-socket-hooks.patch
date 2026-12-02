@@ -1,0 +1,49 @@
+diff --git a/include/h2o/socket.h b/include/h2o/socket.h
+index 810bd09..beaee4d 100644
+--- a/include/h2o/socket.h
++++ b/include/h2o/socket.h
+@@ -317,6 +317,12 @@ void h2o_socket_notify_write(h2o_socket_t *sock, h2o_socket_cb cb);
+  * Obtain the underlying fd of a sock struct
+  */
+ int h2o_socket_get_fd(h2o_socket_t *sock);
++/**
++ * proxy-bench: if set, called by the evloop backend for each socket it creates (accepted, connecting, or wrapping an existing fd),
++ * once the socket is set up, and for each socket it disposes of, while its fd is still open. NULL by default.
++ */
++extern void (*h2o_socket_on_create_hook)(h2o_socket_t *sock);
++extern void (*h2o_socket_on_dispose_hook)(h2o_socket_t *sock);
+ /**
+  * Set/Unset the H2O_SOCKET_FLAG_DONT_READ flag.
+  * Setting it allows to be simply notified rather than having the data
+diff --git a/lib/common/socket/evloop.c.h b/lib/common/socket/evloop.c.h
+index c559c5a..a72f618 100644
+--- a/lib/common/socket/evloop.c.h
++++ b/lib/common/socket/evloop.c.h
+@@ -379,10 +379,17 @@ Notify:
+     sock->super._cb.read(&sock->super, err);
+ }
+ 
++void (*h2o_socket_on_create_hook)(h2o_socket_t *sock);
++void (*h2o_socket_on_dispose_hook)(h2o_socket_t *sock);
++
+ void do_dispose_socket(h2o_socket_t *_sock)
+ {
+     struct st_h2o_evloop_socket_t *sock = (struct st_h2o_evloop_socket_t *)_sock;
+ 
++    /* the fd is -1 if the socket was exported */
++    if (h2o_socket_on_dispose_hook != NULL)
++        h2o_socket_on_dispose_hook(&sock->super);
++
+     dispose_write_buf(&sock->super);
+ 
+     sock->_flags = H2O_SOCKET_FLAG_IS_DISPOSED | (sock->_flags & H2O_SOCKET_FLAG__EPOLL_IS_REGISTERED);
+@@ -680,6 +687,9 @@ static struct st_h2o_evloop_socket_t *create_socket(h2o_evloop_t *loop, int fd,
+ 
+     evloop_do_on_socket_create(sock);
+ 
++    if (h2o_socket_on_create_hook != NULL)
++        h2o_socket_on_create_hook(&sock->super);
++
+     return sock;
+ }
+ 

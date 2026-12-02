@@ -6,6 +6,9 @@ Main features common to both servers:
 
 - HTTPS-only, with self-signed certificates.
 - HTTP/2 and HTTP/3 support.
+- HTTP/1.1 endpoint to retrieve connection stats (`GET /__stats[?since=ID]`), exposed through a unix socket (`/tmp/proxy-bench-speedtest-server-stats.sock` or
+`/tmp/proxy-bench-connect-proxy-stats.sock`). The stats are quicly's
+counters for HTTP/3 connections, and the kernel's `tcp_info` for TCP connections.
 
 The speed test server exposes an API compatible with the [`@cloudflare/speedtest`](https://www.npmjs.com/package/@cloudflare/speedtest) client:
 

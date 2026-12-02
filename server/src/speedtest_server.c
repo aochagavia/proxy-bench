@@ -26,6 +26,8 @@
 #define DOWNLOAD_CHUNK_SIZE (256 * 1024)
 #define LISTEN_HOST "198.18.2.2"
 #define LISTEN_PORT 8443
+/* the stats listener (see bench_listen_opts_t), read by ../firefox-driver/loss.py */
+#define STATS_SOCKET "/tmp/proxy-bench-speedtest-server-stats.sock"
 
 static char download_chunk[DOWNLOAD_CHUNK_SIZE];
 
@@ -255,7 +257,8 @@ static void usage(const char *cmd)
 
 int main(int argc, char **argv)
 {
-    bench_listen_opts_t opts = {.name = "speedtest-server", .host = LISTEN_HOST, .port = LISTEN_PORT, .cpu = -1};
+    bench_listen_opts_t opts = {
+        .name = "speedtest-server", .host = LISTEN_HOST, .port = LISTEN_PORT, .cpu = -1, .stats_socket = STATS_SOCKET};
     const char *docroot = NULL;
 
     bench_set_log_name(opts.name);

@@ -29,6 +29,7 @@ from pathlib import Path
 import plotly.graph_objects as go
 from plotly.offline import get_plotlyjs
 
+import loss
 from facts import config_order, pretty_http, run_facts, short_name
 
 ROOT = Path(__file__).parent
@@ -291,6 +292,90 @@ def metrics_table(groups: list[dict]) -> str:
     return table
 
 
+def loss_table(groups: list[dict]) -> str:
+    """Packet loss per path (see loss.py): the share of packets the senders
+    declared lost in each direction, and the kernel's drop and retransmission
+    counters, which say where drops happened."""
+    runs_with_loss = [r for g in groups for r in g["runs"] if r.get("loss")]
+    if not runs_with_loss:
+        return ""
+
+    def pct(direction: str, key: str):
+        """The median share across runs, followed by each hop's when the path
+        has a sender per hop (TCP over CONNECT)."""
+        def cell(g: dict) -> str:
+            vals, per_hop = [], {}
+            for r in g["runs"]:
+                dl = loss.direction_loss(r.get("loss") or {}, direction)
+                if dl:
+                    vals.append(100 * dl[key])
+                    for seg in dl["segments"]:
+                        per_hop.setdefault("+".join(seg["hops"]), []).append(
+                            100 * seg[key] / seg["sent"])
+            out = fmt_agg(vals, 1.0, 3)
+            if len(per_hop) > 1:
+                out += "<br><span class='range'>" + " · ".join(
+                    f"{html.escape(h)}: {statistics.median(v):.3f}"
+                    for h, v in sorted(per_hop.items())) + "</span>"
+            return out
+        return cell
+
+    def kernel(g: dict) -> str:
+        per_run = [loss.kernel_events(r["loss"]) for r in g["runs"] if r.get("loss")]
+        names = sorted({k for events in per_run for k in events})
+        if not names:
+            return "none"
+        return "<br>".join(
+            f"{html.escape(k)}: " + " / ".join(str(e.get(k, 0)) for e in per_run)
+            for k in names)
+
+    def errors(g: dict) -> str:
+        errs = [e for r in g["runs"] for e in (r.get("loss") or {}).get("errors", [])]
+        return "<br>".join(html.escape(e) for e in errs) or "-"
+
+    cols = [
+        ("Path", lambda g: html.escape(g["name"])),
+        ("Upload lost (%)", pct("upload", "lost")),
+        ("Upload spurious (%)", pct("upload", "spurious")),
+        ("Download lost (%)", pct("download", "lost")),
+        ("Download spurious (%)", pct("download", "spurious")),
+        ("Kernel drops / TCP retransmissions", kernel),
+    ]
+    if any((r.get("loss") or {}).get("errors") for r in runs_with_loss):
+        cols.append(("Measurement errors", errors))
+    thead = "".join(f"<th>{html.escape(n)}</th>" for n, _ in cols)
+    rows = "".join(
+        "<tr>" + "".join(f"<td>{fn(g)}</td>" for _, fn in cols) + "</tr>"
+        for g in groups)
+    return (
+        "<h2>Packet loss</h2>"
+        f"<table><thead><tr>{thead}</tr></thead><tbody>{rows}</tbody></table>"
+        "<p class='note'><b>Upload / download lost</b>: the packets the senders "
+        "declared lost, as a share of the packets they sent (median across "
+        "runs): Firefox's (neqo, or TCP via <code>ss</code>) and the proxy's "
+        "TCP connections to the server for uploads, the server's and proxy's "
+        "(quicly, or TCP via <code>tcp_info</code>) for downloads. Over MASQUE, "
+        "the inner connection runs end to end, so it counts loss on both hops "
+        "and inside the proxy. Over CONNECT, TCP ends at the proxy, so each hop "
+        "has its own sender: the path's share combines the hops', shown below "
+        "it. Firefox's TCP figures only cover the connections still open at "
+        "the end of the run. "
+        "<b>Spurious</b>: packets declared lost but acknowledged later, or "
+        "TCP retransmissions the peer reported as duplicates (DSACK); they "
+        "are left out of the lost share, and point at loss detection firing "
+        "too early (e.g. on reordering) rather than at drops. "
+        "<b>Kernel drops / TCP retransmissions</b>: counter increases during the "
+        "run in each network namespace (one value per run). Firefox's are its "
+        "namespace's, which is the host's, so other traffic on the host can "
+        "add to them. The UDP and link counters count skbs, which with GSO and "
+        "GRO are batches of up to tens of packets, so they tell where packets "
+        "were dropped rather than how many. <code>RetransSegs</code> is not "
+        "loss as such: it includes tail loss probes and spurious "
+        "retransmissions, of which <code>TCPDSACKRecv</code> counts the ones "
+        "the peer reported. Details per connection are in each run's JSON, under "
+        "<code>loss</code>.</p>")
+
+
 def fig_runs(groups: list[dict]) -> go.Figure:
     """Each run's download and upload as one dot, per path. Shows how much the
     headline numbers move from run to run, which the pooled charts above hide."""
@@ -536,6 +621,7 @@ def main() -> None:
         f"{f', {len(runs)} runs' if len(runs) > len(groups) else ''})</h2>"
         + run_sections(groups)
         + "<hr>" + metrics_table(groups)
+        + loss_table(groups)
         + "<p class='note'>Why some sizes/paths have no box below: (1) download "
         "and upload measure different transfer-size sets (download 100 kB to "
         "250 MB, upload 100 kB to 50 MB), so a size in one chart need not appear "

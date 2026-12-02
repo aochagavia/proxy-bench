@@ -28,6 +28,7 @@ from selenium import webdriver
 from selenium.webdriver.firefox.options import Options
 from selenium.webdriver.firefox.service import Service
 
+import loss
 from facts import CONFIGS, expected_facts, run_facts, short_name
 
 ROOT = Path(__file__).parent
@@ -700,6 +701,9 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
     }
     # Caller-supplied prefs (e.g. latency_under_load.py --pref) go last, so they win.
     prefs.update(extra_prefs or {})
+    # Packet loss: kernel counters from before Firefox starts until after it
+    # quits, and each side's transport counters (see loss.py)
+    loss_probe = loss.LossProbe(proxied=vpn)
     driver = build_driver(firefox, geckodriver, extra_prefs=prefs,
                           headless=headless)
     prof_tmp = None
@@ -720,6 +724,8 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
         result = collect_results(driver, url)
         if vpn:
             result["proxy"] = collect_proxy_info(driver)
+        # Firefox's connections are only listed while open, so before quitting
+        loss_probe.snapshot_firefox(driver)
         if profile:
             prof_tmp = CACHE / "firefox-driver-profile.json"
             try:
@@ -729,6 +735,8 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
                 prof_tmp = None
     finally:
         driver.quit()
+    result["loss"] = loss_probe.finish()
+    print(f"Loss: {loss.summarize(result['loss'])}")
     if label:
         result["config"] = label
     result["bench"] = {"server": f"{netsim.SERVER}:{SERVER_PORT}",
