@@ -2,7 +2,8 @@
 
 Usage: `uv run compare.py A B` (e.g. `results/20261127T124409Z results/try`).
 Reports, per config and metric, each side's median and range across runs and
-the change from A to B.
+the change from A to B. Each run's numbers are the same as in the report (see
+metrics.py).
 
 The unit is the run: each result JSON is one data point. The transfers inside
 a run are not independent of each other, so pooling them would make the
@@ -27,7 +28,8 @@ from collections import defaultdict
 from pathlib import Path
 
 from facts import config_order, run_facts, short_name
-from report import build_name, scenario_name, ttfb_points
+import metrics
+from report import build_name, scenario_name
 
 MIN_RUNS_FOR_VERDICT = 3
 
@@ -39,19 +41,14 @@ CONTROL_TOLERANCE = 0.05
 
 
 # name, how to read it off a run, scale, unit, decimals, whether higher is
-# better. Latency is the median ttfb of the run's pings, as in the report; a
-# run whose transfers were all too short to count as load has none.
+# better.
 METRICS = [
-    ("Download", lambda r: (r.get("summary") or {}).get("download"), 1e6, "Mbps", 0, True),
-    ("Upload", lambda r: (r.get("summary") or {}).get("upload"), 1e6, "Mbps", 0, True),
-    ("Latency idle", lambda r: median_or_none(ttfb_points(r, "idle")), 1, "ms", 1, False),
-    ("Latency ↓load", lambda r: median_or_none(ttfb_points(r, "download")), 1, "ms", 1, False),
-    ("Latency ↑load", lambda r: median_or_none(ttfb_points(r, "upload")), 1, "ms", 1, False),
+    ("Download", lambda r: metrics.throughput(r, "download"), 1e6, "Mbps", 0, True),
+    ("Upload", lambda r: metrics.throughput(r, "upload"), 1e6, "Mbps", 0, True),
+    ("Latency idle", lambda r: metrics.latency(r, "idle"), 1, "ms", 1, False),
+    ("Latency ↓load", lambda r: metrics.latency(r, "download"), 1, "ms", 1, False),
+    ("Latency ↑load", lambda r: metrics.latency(r, "upload"), 1, "ms", 1, False),
 ]
-
-
-def median_or_none(xs: list[float]) -> float | None:
-    return statistics.median(xs) if xs else None
 
 
 def load_side(path: Path) -> dict[str, list[dict]]:
@@ -61,6 +58,9 @@ def load_side(path: Path) -> dict[str, list[dict]]:
         if p.name.endswith(".profile.json"):
             continue
         r = json.loads(p.read_text())
+        if "plan" not in r:
+            sys.exit(f"no measurement plan in {p}; re-run the benchmarks to "
+                     "record it")
         runs[r["config"]].append(r)
     if not runs:
         sys.exit(f"no result JSONs in {path}/")
@@ -160,10 +160,6 @@ def main() -> None:
             print(f"\n{name} ({unit}, {'higher' if higher_is_better else 'lower'}"
                   " is better)")
             print(table(rows, ["config", "A", "B", "change", "verdict"]))
-
-    # Latency sits at Firefox's ~1 ms timer resolution on a local server, so
-    # small latency changes are rounding, not signal.
-    print("\nNote: latencies near 0-3 ms are at the browser's timer resolution.")
 
     moved = []
     for c in CONTROL_CONFIGS:

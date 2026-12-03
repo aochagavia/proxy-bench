@@ -8,7 +8,8 @@ Runs are aggregated per connection path: a directory from
 one row, card, and chart color per config rather than per run. Headline
 numbers are the median across runs, with the range next to them. Each run's
 number counts once, so one bad run can't drag a config's figure the way it
-would drag a mean. Runs of one config that used different Firefox builds or
+would drag a mean. Each run's own numbers come from metrics.py (e.g. its
+throughput is the median speed of its largest transfers). Runs of one config that used different Firefox builds or
 took different paths are not merged: each combination gets its own row.
 
 Layout, most important first: warnings (anything that makes the numbers
@@ -32,7 +33,9 @@ import plotly.graph_objects as go
 from plotly.offline import get_plotlyjs
 
 import loss
+import metrics
 from facts import config_order, pretty_http, run_facts, short_name
+from metrics import fmt_bytes
 
 ROOT = Path(__file__).parent
 RESULTS = ROOT / "results"
@@ -140,8 +143,9 @@ def group_runs(runs: list[dict], warnings: list[str]) -> list[dict]:
 
 
 def run_warnings(groups: list[dict]) -> list[str]:
-    """Problems in the runs themselves: missing headline numbers, and packet
-    loss that could not be fully measured."""
+    """Problems in the runs themselves: missing headline numbers, sizes that
+    got fewer samples than planned, and packet loss that could not be fully
+    measured."""
     out = []
     for g in groups:
         for r in g["runs"]:
@@ -150,6 +154,10 @@ def run_warnings(groups: list[dict]) -> list[str]:
                        if run_metric(r, k) is None]
             if missing:
                 out.append(f"{where}: no {' or '.join(missing)} result.")
+            short = metrics.sample_shortfalls(r)
+            if short:
+                out.append(f"{where}: fewer samples than planned (the speed "
+                           f"test dropped the rest): {', '.join(short)}.")
             for e in r["loss"].get("errors", []):
                 out.append(f"{where}: packet loss measurement error: {e}")
     return out
@@ -161,13 +169,6 @@ def warnings_section(warnings: list[str]) -> str:
     items = "".join(f"<li>{html.escape(w)}</li>" for w in warnings)
     return (f"<h2>Warnings ({len(warnings)})</h2>"
             f"<div class='warnings'><ul>{items}</ul></div>")
-
-
-def fmt_bytes(n: float) -> str:
-    for unit, scale in [("GB", 1e9), ("MB", 1e6), ("kB", 1e3)]:
-        if n >= scale:
-            return f"{n / scale:g} {unit}"
-    return f"{int(n)} B"
 
 
 def run_sections(groups: list[dict]) -> str:
@@ -221,55 +222,17 @@ def run_sections(groups: list[dict]) -> str:
     return "".join(out)
 
 
-# @cloudflare/speedtest reports each latency sample as `ping`, which is
-# `ttfb - serverTime` floored at 0, where serverTime is the server's
-# self-reported handling time. Whenever serverTime lands above ttfb the sample
-# underflows to exactly 0, reporting failure as speed.
-#
-# Use ttfb instead: `responseStart - requestStart`, straight from the browser's
-# ResourceTiming, nothing subtracted. It cannot underflow. It is RTT plus the
-# server's pre-header work, which every config pays equally, so it stays
-# comparable across our configs.
-
-# A transfer only counts as "load" if it lasted a while, so the library ignores
-# size buckets whose requests all finished faster than this when computing
-# latency under load. It is a floor on the transfer, not on the ping: at 300
-# Mbps a 100 kB request is done in ~3 ms and loads nothing, so only the 10 MB
-# and larger buckets qualify. Mirrors the library's `loadedRequestMinDuration`.
-LOADED_MIN_TRANSFER_MS = 250
-LOADED_LATENCY_MAX_POINTS = 50  # library's loadedLatencyMaxPoints, as we set it
-
-
-def ttfb_points(r: dict, kind: str) -> list[float]:
-    """Per-sample ttfb in ms for one of the three latency measurements.
-
-    `idle` reads the standalone latency measurement. `download`/`upload` read
-    the pings the library fires alongside each transfer, which it stores per
-    size bucket as `sideLatency`; mirror its own bucket selection so these line
-    up with the measurements it would have reported.
-    """
-    raw = r.get("raw") or {}
-    if kind == "idle":
-        timings = ((raw.get("latency") or {}).get("results") or {}).get("timings") or []
-        return [t["ttfb"] for t in timings if t.get("ttfb") is not None]
-    pts: list[float] = []
-    for bucket in ((raw.get(kind) or {}).get("results") or {}).values():
-        timings = bucket.get("timings") or []
-        if not timings:
-            continue
-        if min(t.get("duration") or 0 for t in timings) < LOADED_MIN_TRANSFER_MS:
-            continue
-        pts += [t["ttfb"] for t in (bucket.get("sideLatency") or []) if t.get("ttfb") is not None]
-    return pts[-LOADED_LATENCY_MAX_POINTS:]
-
-
 def run_metric(r: dict, key: str) -> float | None:
-    """One run's headline number for a metric: the speed test's own summary
-    value, or for latency the median ttfb of that run's pings."""
-    if key.startswith("ttfb:"):
-        pts = ttfb_points(r, key[len("ttfb:"):])
-        return statistics.median(pts) if pts else None
-    return (r.get("summary") or {}).get(key)
+    """One run's headline number for a metric (see metrics.py): "download" or
+    "upload" in bits per second, "latency:idle", "latency:download" or
+    "latency:upload" in ms, or "jitter" in ms."""
+    if key in metrics.DIRECTIONS:
+        return metrics.throughput(r, key)
+    if key.startswith("latency:"):
+        return metrics.latency(r, key[len("latency:"):])
+    if key == "jitter":
+        return metrics.jitter(r)
+    raise ValueError(f"unknown metric {key!r}")
 
 
 def fmt_agg(vals: list[float], scale: float, decimals: int) -> str:
@@ -299,10 +262,10 @@ def metrics_table(groups: list[dict]) -> str:
         ("Runs", lambda g: str(len(g["runs"]))),
         ("Download (Mbps)", agg("download", 1e6, 0)),
         ("Upload (Mbps)",   agg("upload", 1e6, 0)),
-        ("Latency idle (ms)",  agg("ttfb:idle")),
-        ("Latency ↓load (ms)", agg("ttfb:download")),
-        ("Latency ↑load (ms)", agg("ttfb:upload")),
-        ("Jitter (ms)",         agg("jitter")),
+        ("Latency idle (ms)",  agg("latency:idle")),
+        ("Latency ↓load (ms)", agg("latency:download")),
+        ("Latency ↑load (ms)", agg("latency:upload")),
+        ("Jitter (ms)",         agg("jitter", 1.0, 2)),
     ]
     thead = "".join(f"<th>{html.escape(n)}</th>" for n, _ in cols)
     rows = "".join(
@@ -310,7 +273,12 @@ def metrics_table(groups: list[dict]) -> str:
         for g in groups
     )
     table = f"<table><thead><tr>{thead}</tr></thead><tbody>{rows}</tbody></table>"
-    return table
+    return table + (
+        "<p class='note'>Note: each number is the median across runs (range "
+        "below it). Within a run, throughput is the median speed of the "
+        "largest transfers (250 MB down, 50 MB up), latency under load is the "
+        "median ttfb of the pings sent during those same transfers, and jitter "
+        "is the mean difference between consecutive idle pings.</p>")
 
 
 def loss_table(groups: list[dict]) -> str:
@@ -394,18 +362,18 @@ def fig_runs(groups: list[dict]) -> go.Figure:
     return fig
 
 
-def fig_bandwidth_boxes(groups: list[dict], points_key: str, title: str) -> go.Figure:
+def fig_bandwidth_boxes(groups: list[dict], kind: str, title: str) -> go.Figure:
     """One boxplot per size bucket; paths overlay as colored traces, each
     pooling the transfers of all its runs."""
-    sizes = sorted({p["bytes"] for g in groups for r in g["runs"]
-                    for p in r.get(points_key) or []})
+    sizes = sorted({size for g in groups for r in g["runs"]
+                    for size, _ in metrics.bandwidth_points(r, kind)})
     size_labels = [fmt_bytes(s) for s in sizes]
     fig = go.Figure()
     for g in groups:
         by_size: dict[int, list[float]] = {s: [] for s in sizes}
         for r in g["runs"]:
-            for p in r.get(points_key) or []:
-                by_size[p["bytes"]].append(p["bps"] / 1e6)
+            for size, bps in metrics.bandwidth_points(r, kind):
+                by_size[size].append(bps / 1e6)
         xs, ys = [], []
         for s in sizes:
             xs.extend([fmt_bytes(s)] * len(by_size[s]))
@@ -420,7 +388,8 @@ def fig_bandwidth_boxes(groups: list[dict], points_key: str, title: str) -> go.F
 
 def fig_latency_boxes(groups: list[dict]) -> go.Figure:
     # Same ttfb samples the metrics table takes each run's median of, pooled
-    # across the path's runs.
+    # across the path's runs. The loaded ones are the pings sent during the
+    # largest transfers only.
     buckets = [
         ("idle",        "idle"),
         ("during download", "download"),
@@ -431,7 +400,7 @@ def fig_latency_boxes(groups: list[dict]) -> go.Figure:
         xs, ys = [], []
         for label, kind in buckets:
             for r in g["runs"]:
-                vals = ttfb_points(r, kind)
+                vals = metrics.latency_points(r, kind)
                 xs.extend([label] * len(vals))
                 ys.extend(vals)
         fig.add_box(name=g["name"], x=xs, y=ys, boxpoints="all", jitter=0.3)
@@ -572,14 +541,18 @@ def main() -> None:
     if no_loss:
         raise SystemExit(f"no packet loss data in {', '.join(no_loss)}; "
                          "every run needs it")
+    no_plan = [r["file"] for r in runs if "plan" not in r]
+    if no_plan:
+        raise SystemExit(f"no measurement plan in {', '.join(no_plan)}; "
+                         "re-run the benchmarks to record it")
 
     warnings: list[str] = []
     groups = group_runs(runs, warnings)
     warnings += run_warnings(groups)
 
     figs = [
-        fig_bandwidth_boxes(groups, "downloadBandwidthPoints", "Download throughput by transfer size"),
-        fig_bandwidth_boxes(groups, "uploadBandwidthPoints",   "Upload throughput by transfer size"),
+        fig_bandwidth_boxes(groups, "download", "Download throughput by transfer size"),
+        fig_bandwidth_boxes(groups, "upload",   "Upload throughput by transfer size"),
         fig_latency_boxes(groups),
         # Last: a sanity check
         fig_runs(groups),
@@ -615,7 +588,6 @@ def main() -> None:
         + "<h2>Speed test results</h2>" + metrics_table(groups)
         + loss_table(groups)
         + "<h2>Measurement distribution</h2>"
-        + "<p class='note'>Note: not all sizes/paths have a box below. Firstly, download and upload use different transfer sizes (download uses 100 kB to 250 MB, upload uses 100 kB to 50 MB). Secondly, the speed test library caps the time spent per transfer size and adaptively skips the larger sizes once its running bandwidth estimate says they would exceed that budget. That means so slower paths collect no samples for the big sizes, and even fast paths sometimes drop the very largest.</p>"
         + "".join(graphs)
         + f"<h2>Connection paths compared ({len(groups)}"
         f"{f', {len(runs)} runs' if len(runs) > len(groups) else ''})</h2>"

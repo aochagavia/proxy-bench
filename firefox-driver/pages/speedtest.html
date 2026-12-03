@@ -82,10 +82,7 @@ async function fetchTrace() {
   }
 }
 // Debug mode runs a tiny subset so end-to-end iteration is fast (used to
-// validate plumbing changes, the numbers are not meaningful). The transfers
-// are 10 MB because the library ignores any shorter than
-// bandwidthMinRequestDuration (10 ms) when computing bandwidth, and on a local
-// server 100 kB is done in ~1 ms, which would report 0 Mbps.
+// validate plumbing changes, the numbers are not meaningful).
 const measurements = debugMode ? [
   { type: 'latency', numPackets: 1 },
   { type: 'download', bytes: 1e7, count: 2, bypassMinDuration: true },
@@ -94,21 +91,28 @@ const measurements = debugMode ? [
   { type: 'latency', numPackets: 1 },
   { type: 'download', bytes: 1e5, count: 1, bypassMinDuration: true },
   { type: 'latency', numPackets: 50 },
-  { type: 'download', bytes: 1e5, count: 15 },
-  { type: 'download', bytes: 1e6, count: 15 },
-  { type: 'upload', bytes: 1e5, count: 15 },
-  { type: 'upload', bytes: 1e6, count: 12 },
-  { type: 'download', bytes: 1e7, count: 12 },
-  { type: 'upload', bytes: 1e7, count: 8 },
-  { type: 'download', bytes: 2.5e7, count: 8 },
-  { type: 'upload', bytes: 2.5e7, count: 8 },
-  { type: 'download', bytes: 1e8, count: 6 },
-  { type: 'upload', bytes: 5e7, count: 6 },
-  { type: 'download', bytes: 2.5e8, count: 4 },
+  { type: 'download', bytes: 1e5, count: 10 },
+  { type: 'download', bytes: 1e6, count: 10 },
+  { type: 'upload', bytes: 1e5, count: 10 },
+  { type: 'upload', bytes: 1e6, count: 10 },
+  { type: 'download', bytes: 1e7, count: 10 },
+  { type: 'upload', bytes: 1e7, count: 7 },
+  { type: 'download', bytes: 2.5e7, count: 7 },
+  { type: 'upload', bytes: 2.5e7, count: 7 },
+  { type: 'download', bytes: 1e8, count: 7 },
+  { type: 'upload', bytes: 5e7, count: 7 },
+  { type: 'download', bytes: 2.5e8, count: 7 },
 ];
 const st = new SpeedTest({
   ...endpointOverrides,
   loadedLatencyMaxPoints: 50,
+  // Wait between loaded-latency pings (the library's default is 400 ms). The
+  // pings run one at a time while a size's transfers are running, so at 400 ms
+  // the short transfers (e.g. 7 × 50 MB uploads at ~70 ms each) got only 3-4
+  // pings per run. A zero-byte ping adds negligible load of its own.
+  loadedLatencyThrottle: 50,
+  // Run every size in the plan.
+  bandwidthFinishRequestDuration: Infinity,
   measurements,
 });
 // Fires as each measurement produces points, so it doubles as a phase readout.
@@ -130,6 +134,8 @@ st.onFinish = async (results) => {
     // serverTime included, for the idle pings and for the loaded pings that
     // ride alongside each transfer. The report derives latency from ttfb.
     raw: results.raw,
+    // The measurement plan (needed by metrics.py).
+    plan: measurements,
     downloadBandwidth: results.getDownloadBandwidth(),
     uploadBandwidth: results.getUploadBandwidth(),
     downloadBandwidthPoints: results.getDownloadBandwidthPoints(),

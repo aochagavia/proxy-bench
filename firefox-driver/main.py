@@ -29,6 +29,7 @@ from selenium.webdriver.firefox.options import Options
 from selenium.webdriver.firefox.service import Service
 
 import loss
+import metrics
 from facts import CONFIGS, expected_facts, run_facts, short_name
 
 ROOT = Path(__file__).parent
@@ -256,6 +257,13 @@ def build_driver(firefox: Path, geckodriver: Path,
     # refused by the proxy's allowlist on VPN runs), so turn them off.
     options.set_preference(
         "browser.newtabpage.activity-stream.showSponsoredTopSites", False)
+    # By default, Firefox rounds every timer (including resource timings) to 1
+    # ms and adds random jitter as an anti-fingerprinting measure. Disabling it
+    # leaves only the unconditional 20 µs rounding
+    # (privacy.reduceTimerPrecision.unconditional). That's important for us,
+    # because otherwise small transfers report a duration of 0 ms (so the speed
+    # test drops them) and latency is quantized to whole milliseconds.
+    options.set_preference("privacy.reduceTimerPrecision", False)
     # Caller-supplied prefs applied at launch (e.g. network.http.http3.enable),
     # so they take effect before any connection rather than mid-session.
     for key, value in (extra_prefs or {}).items():
@@ -785,8 +793,9 @@ def run_matrix(firefox: Path, geckodriver: Path, configs: list[str], *,
             if result is None:
                 summary.append((label, "FAILED", "all attempts failed"))
                 continue
-            down = result.get("downloadBandwidth") or 0
-            up = result.get("uploadBandwidth") or 0
+            # Same numbers as the report's table (see metrics.py).
+            down = metrics.throughput(result, "download") or 0
+            up = metrics.throughput(result, "upload") or 0
             summary.append((label, short_name(run_facts(result)),
                             f"down={down / 1e6:.1f}Mbps up={up / 1e6:.1f}Mbps"))
     finally:
