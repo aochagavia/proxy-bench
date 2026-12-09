@@ -33,23 +33,6 @@ from facts import CONFIGS
 PAGE_HTML = (firefox_driver.ROOT / "pages" / "latency-under-load.html").read_text()
 
 
-def pref_value(v: str) -> bool | int | str:
-    """`true`/`false` and integers as such, anything else as a string."""
-    if v in ("true", "false"):
-        return v == "true"
-    try:
-        return int(v)
-    except ValueError:
-        return v
-
-
-def key_value(arg: str) -> tuple[str, str]:
-    key, sep, value = arg.partition("=")
-    if not sep:
-        raise argparse.ArgumentTypeError(f"expected KEY=VALUE, got {arg!r}")
-    return key, value
-
-
 def quantiles(xs: list[float]) -> str:
     if not xs:
         return "-"
@@ -94,13 +77,7 @@ def main() -> None:
                         help="wait before a round's first ping (default: %(default)s)")
     parser.add_argument("--ping-priority", choices=["high", "low", "auto"],
                         help="fetch() priority for the pings (default: none given)")
-    parser.add_argument("--pref", type=key_value, action="append", default=[],
-                        metavar="NAME=VALUE",
-                        help="set a Firefox pref at launch (repeatable)")
-    parser.add_argument("--env", type=key_value, action="append", default=[],
-                        metavar="NAME=VALUE",
-                        help="set an environment variable for Firefox, e.g. "
-                             "MOZ_LOG (repeatable)")
+    firefox_driver.add_pref_env_args(parser)
     parser.add_argument("--tag", help="appended to the result's label")
     parser.add_argument("--slow-ms", type=float, default=20,
                         help="list pings slower than this (default: %(default)s)")
@@ -139,7 +116,7 @@ def main() -> None:
         result = firefox_driver.run_once(
             firefox, geckodriver, base_url, debug=False, label=label,
             profile=args.profile, headless=args.headless,
-            extra_prefs={k: pref_value(v) for k, v in args.pref}, **kwargs)
+            extra_prefs={k: firefox_driver.pref_value(v) for k, v in args.pref}, **kwargs)
     finally:
         server.shutdown()
     summarize(result, args.slow_ms)

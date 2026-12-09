@@ -761,9 +761,37 @@ def run_once(firefox: Path, geckodriver: Path, base_url: str, *, vpn: bool,
     return result
 
 
+def pref_value(v: str) -> bool | int | str:
+    """`true`/`false` and integers as such, anything else as a string."""
+    if v in ("true", "false"):
+        return v == "true"
+    try:
+        return int(v)
+    except ValueError:
+        return v
+
+
+def key_value(arg: str) -> tuple[str, str]:
+    key, sep, value = arg.partition("=")
+    if not sep:
+        raise argparse.ArgumentTypeError(f"expected KEY=VALUE, got {arg!r}")
+    return key, value
+
+
+def add_pref_env_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--pref", type=key_value, action="append", default=[],
+                        metavar="NAME=VALUE",
+                        help="set a Firefox pref at launch (repeatable)")
+    parser.add_argument("--env", type=key_value, action="append", default=[],
+                        metavar="NAME=VALUE",
+                        help="set an environment variable for Firefox, e.g. "
+                             "MOZ_LOG (repeatable)")
+
+
 def run_matrix(firefox: Path, geckodriver: Path, configs: list[str], *,
                debug: bool, profile: bool = False,
-               headless: bool = True) -> None:
+               headless: bool = True,
+               extra_prefs: dict | None = None) -> None:
     """Run each of `configs` (names in facts.CONFIGS) once, in order. The
     proxy transport follows the origin's protocol: a TCP origin connection is
     tunneled with CONNECT, a QUIC one (h3, primed) with connect-udp/MASQUE.
@@ -784,7 +812,8 @@ def run_matrix(firefox: Path, geckodriver: Path, configs: list[str], *,
                 try:
                     result = run_once(firefox, geckodriver, base_url, debug=debug,
                                       label=label, profile=profile,
-                                      headless=headless, **kwargs)
+                                      headless=headless,
+                                      extra_prefs=extra_prefs, **kwargs)
                     break
                 except SystemExit as e:
                     print(f"FAILED {label} (attempt {attempt}/3): {e}")
@@ -897,6 +926,7 @@ def main() -> None:
         help="where to save result JSONs (default: a new "
              "./results/<utc-timestamp>/)",
     )
+    add_pref_env_args(parser)
     add_browser_args(parser)
     args = parser.parse_args()
     if args.repeat < 1:
@@ -908,6 +938,8 @@ def main() -> None:
     configs = args.configs or list(CONFIGS)
 
     require_linux_x86_64()
+    # Inherited by geckodriver, and from it by Firefox.
+    os.environ.update(dict(args.env))
     RESULTS = (args.results_dir or RESULTS_ROOT / utc_timestamp()).resolve()
     CACHE.mkdir(exist_ok=True)
     RESULTS.mkdir(parents=True, exist_ok=True)
@@ -921,7 +953,8 @@ def main() -> None:
         if args.repeat > 1:
             print(f"\n########## repeat {i}/{args.repeat} ##########")
         run_matrix(firefox, geckodriver, configs, debug=args.debug,
-                   profile=args.profile, headless=args.headless)
+                   profile=args.profile, headless=args.headless,
+                   extra_prefs={k: pref_value(v) for k, v in args.pref})
 
 
 if __name__ == "__main__":
