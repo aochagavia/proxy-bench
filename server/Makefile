@@ -18,7 +18,7 @@ FUSION_CFLAGS := -O2 -g -mavx2 -maes -mpclmul -mvaes -mvpclmulqdq -I$(H2O_SRC)/d
 PROGRAMS := $(BUILD)/speedtest-server $(BUILD)/connect-proxy
 COMMON_OBJS := $(BUILD)/common.o $(BUILD)/fusion.o
 
-.PHONY: all h2o certs www clean distclean
+.PHONY: all h2o certs www clean distclean clean-checkout
 
 all: $(PROGRAMS) certs www
 
@@ -33,8 +33,27 @@ $(H2O_SRC)/CMakeLists.txt:
 # local fixes to h2o (see patches/); applied once, tracked by a stamp file
 $(H2O_SRC)/.patched: $(H2O_SRC)/CMakeLists.txt $(H2O_PATCHES)
 	git -C $(H2O_SRC) checkout -q -- .
+	git -C $(H2O_SRC) clean -q -fd -e /.patched
 	for p in $(H2O_PATCHES); do git -C $(H2O_SRC) apply $(CURDIR)/$$p || exit 1; done
 	touch $@
+
+# Resets the h2o checkout to the pinned commit plus patches/ and rebuilds. Whatever differs from the pinned commit (the patches
+# included, as well as untracked files) is saved to third_party/h2o-discarded-<time>.diff first. It is relative to the pinned
+# commit, so to bring it back: `git -C third_party/h2o checkout -- . && git -C third_party/h2o apply <file>`.
+clean-checkout:
+	@test -d $(H2O_SRC)/.git || { echo "no h2o checkout yet; run make" >&2; exit 1; }
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	cp "$$(git -C $(H2O_SRC) rev-parse --path-format=absolute --git-path index)" "$$tmp/index"; \
+	GIT_INDEX_FILE="$$tmp/index" git -C $(H2O_SRC) add -A -- . ':(exclude).patched'; \
+	tree=$$(GIT_INDEX_FILE="$$tmp/index" git -C $(H2O_SRC) write-tree); \
+	if ! git -C $(H2O_SRC) diff --quiet HEAD "$$tree"; then \
+		out=third_party/h2o-discarded-$$(date +%Y%m%d-%H%M%S).diff; \
+		git -C $(H2O_SRC) diff --binary HEAD "$$tree" > "$$out"; \
+		echo "saved the checkout's changes to $$out"; \
+	fi
+	rm -f $(H2O_SRC)/.patched
+	$(MAKE) all
+	scripts/check-h2o-checkout.sh
 
 $(H2O_LIB): $(H2O_SRC)/.patched
 	cmake -S $(H2O_SRC) -B $(H2O_BUILD) -DCMAKE_BUILD_TYPE=Release -DWITH_MRUBY=OFF -DWITH_DTRACE=OFF
