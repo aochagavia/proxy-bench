@@ -267,14 +267,12 @@ static void usage(const char *cmd)
 
 int main(int argc, char **argv)
 {
-    /* CONNECT-UDP carries the origin's QUIC packets in DATAGRAM frames, so ours must be larger than the origin's by the framing
-     * overhead. At quicly's default of 1280 bytes they aren't: a client whose Initial packets are below 1280 bytes (Firefox's
-     * are) never receives a 1280-byte packet from a quicly origin, as quicly silently drops DATAGRAM payloads that don't fit.
-     * A client's PMTUD doesn't help, as it only sizes the client's packets. 1452 fits a 1500-byte MTU over IPv6 as well as
-     * IPv4. */
+    /* We explicitly set the initial UDP payload because it's the way we found to set the MTU,
+     * which would otherwise be too small.
+     * We also set a fixed receive buffer of 2 MiB for TCP connections, to prevent buffer bloat. */
     bench_listen_opts_t opts = {
         .name = "connect-proxy", .host = LISTEN_HOST, .port = LISTEN_PORT, .cpu = -1, .initial_udp_payload = 1452,
-        .stats_socket = STATS_SOCKET};
+        .stats_socket = STATS_SOCKET, .outgoing_tcp_rcvbuf = 2 * 1024 * 1024};
 
     bench_set_log_name(opts.name);
     for (int i = 1; i < argc; ++i) {

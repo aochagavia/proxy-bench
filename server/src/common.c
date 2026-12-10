@@ -455,6 +455,8 @@ static uint64_t next_conn_id = 1;
 static h2o_http3_conn_callbacks_t tracked_conn_callbacks; /* H2O_HTTP3_CONN_CALLBACKS, with destroy_connection wrapped */
 /* the TCP port of the listener, which tells accepted TCP connections from outgoing ones */
 static unsigned short tracked_listen_port;
+/* see bench_listen_opts_t.outgoing_tcp_rcvbuf and accepted_tcp_notsent_lowat */
+static int outgoing_tcp_rcvbuf, accepted_tcp_notsent_lowat;
 
 static uint64_t now_ms(void)
 {
@@ -528,7 +530,8 @@ static int get_tcp_info(int fd, struct tcp_info *ti)
     return fd != -1 && getsockopt(fd, IPPROTO_TCP, TCP_INFO, ti, &len) == 0;
 }
 
-/* h2o_socket_on_create_hook: tracks the TCP connections (but not the listeners, nor the stats listener's unix socket connections) */
+/* h2o_socket_on_create_hook: tracks the TCP connections (but not the listeners, nor the stats listener's unix socket connections), and
+ * sets the socket options of bench_listen_opts_t */
 static void on_socket_create(h2o_socket_t *sock)
 {
     int fd = h2o_socket_get_fd(sock), domain = getsockopt_int(fd, SOL_SOCKET, SO_DOMAIN);
@@ -543,6 +546,13 @@ static void on_socket_create(h2o_socket_t *sock)
     struct tracked_conn_t *t = track_conn(TRACKED_TCP, sock);
     t->outgoing = local_port != tracked_listen_port;
     fill_tcp_peer(t, fd);
+
+    if (t->outgoing && outgoing_tcp_rcvbuf != 0 &&
+        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &outgoing_tcp_rcvbuf, sizeof(outgoing_tcp_rcvbuf)) != 0)
+        bench_log("failed to set SO_RCVBUF on an outgoing TCP connection: %s", strerror(errno));
+    if (!t->outgoing && accepted_tcp_notsent_lowat != 0 &&
+        setsockopt(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &accepted_tcp_notsent_lowat, sizeof(accepted_tcp_notsent_lowat)) != 0)
+        bench_log("failed to set TCP_NOTSENT_LOWAT on an accepted TCP connection: %s", strerror(errno));
 }
 
 /* h2o_socket_on_dispose_hook: saves the final tcp_info of a tracked TCP connection */
@@ -758,8 +768,10 @@ void bench_start_listeners(h2o_context_t *ctx, h2o_globalconf_t *globalconf, con
 
     tracked_conn_callbacks = H2O_HTTP3_CONN_CALLBACKS;
     tracked_conn_callbacks.super.destroy_connection = on_tracked_conn_destroy;
-    if (opts->stats_socket != NULL) {
+    if (opts->stats_socket != NULL || opts->outgoing_tcp_rcvbuf != 0 || opts->accepted_tcp_notsent_lowat != 0) {
         tracked_listen_port = opts->port;
+        outgoing_tcp_rcvbuf = opts->outgoing_tcp_rcvbuf;
+        accepted_tcp_notsent_lowat = opts->accepted_tcp_notsent_lowat;
         h2o_socket_on_create_hook = on_socket_create;
         h2o_socket_on_dispose_hook = on_socket_dispose;
     }

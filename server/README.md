@@ -22,6 +22,7 @@ Main features of the proxy server:
 - CONNECT-UDP (RFC 9298, `/.well-known/masque/udp/{host}/{port}/`) over HTTP/3, with UDP payloads carried as HTTP Datagrams
   (RFC 9297). The capsule fallback is deliberately not supported.
 - Higher initial MTU in the outer connection, to ensure the inner connection's datagrams fit.
+- A fixed 2 MiB receive buffer (`SO_RCVBUF`) on its TCP connections to the speed test server, to prevent buffer bloat.
 - Destinations are restricted by an allowlist that is checked against resolved IP addresses. It allows the speed test
   server (`198.18.2.2:8443`) and the page the Firefox driver serves (`198.18.1.1:8080`), which Firefox loads through the
   proxy too.

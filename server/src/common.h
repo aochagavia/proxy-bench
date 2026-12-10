@@ -24,6 +24,13 @@ typedef struct {
      * bench_start_listeners); NULL = none. A unix socket, rather than a port on `host`, keeps the stats requests off the simulated
      * links, so they don't add to the counters they report. */
     const char *stats_socket;
+    /* SO_RCVBUF for the TCP connections this program opens (the proxy's CONNECT tunnels to origins), 0 = the kernel's default (with
+     * receive autotuning). Like any SO_RCVBUF, the kernel doubles it and turns autotuning off for the socket. */
+    int outgoing_tcp_rcvbuf;
+    /* TCP_NOTSENT_LOWAT for the TCP connections this program accepts, 0 = the kernel's default (no limit). It caps the data
+     * written to the socket but not yet sent, so that data waits in h2o instead, where HTTP/2 can still schedule other streams
+     * ahead of it. */
+    int accepted_tcp_notsent_lowat;
 } bench_listen_opts_t;
 
 /**
