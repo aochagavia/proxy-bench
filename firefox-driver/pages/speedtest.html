@@ -105,9 +105,8 @@ const measurements = debugMode ? [
 ];
 const st = new SpeedTest({
   ...endpointOverrides,
-  loadedLatencyMaxPoints: 50,
   // Wait between loaded-latency pings (the library's default is 400 ms). The
-  // pings run one at a time while a size's transfers are running, so at 400 ms
+  // pings run one at a time while transfers are running, so at 400 ms
   // the short transfers (e.g. 7 × 50 MB uploads at ~70 ms each) got only 3-4
   // pings per run. A zero-byte ping adds negligible load of its own.
   loadedLatencyThrottle: 50,
@@ -126,23 +125,13 @@ st.onFinish = async (results) => {
   const out = {
     trace,
     userAgent: navigator.userAgent,
-    h3Endpoint: h3,
-    summary: results.getSummary(),
-    // The public point getters keep only `ping` (= ttfb - serverTime, floored
-    // at 0), which throws away the inputs and cannot represent a failed
-    // sample. `raw` carries the full per-sample timing objects, ttfb and
-    // serverTime included, for the idle pings and for the loaded pings that
-    // ride alongside each transfer. The report derives latency from ttfb.
+    // The full per-sample timing objects (ttfb and serverTime included) for the
+    // idle pings, the transfers and the loaded pings that ride alongside them.
+    // We leave out the speed test library's own aggregates, since they don't
+    // measure what we want.
     raw: results.raw,
     // The measurement plan (needed by metrics.py).
     plan: measurements,
-    downloadBandwidth: results.getDownloadBandwidth(),
-    uploadBandwidth: results.getUploadBandwidth(),
-    downloadBandwidthPoints: results.getDownloadBandwidthPoints(),
-    uploadBandwidthPoints: results.getUploadBandwidthPoints(),
-    unloadedLatencyPoints: results.getUnloadedLatencyPoints(),
-    downLoadedLatencyPoints: results.getDownLoadedLatencyPoints(),
-    upLoadedLatencyPoints: results.getUpLoadedLatencyPoints(),
   };
   window.__firefox_driver_result = out;
   log.textContent = JSON.stringify(out, null, 2);

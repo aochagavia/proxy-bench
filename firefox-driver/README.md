@@ -40,7 +40,14 @@ The available configurations to run are:
 | `proxy-h3connect` | HTTP/3 to the proxy, CONNECT tunnel, HTTP/2 to the origin |
 | `proxy-h3masque` | HTTP/3 to the proxy, MASQUE (connect-udp) tunnel, HTTP/3 to the origin |
 
-Note that we also record connection statistics, like packet loss and spurious retransmits. The data can be found under `loss` in its JSON (see [`loss.py`](loss.py) for the format), and `report.py` summarizes it in a table.
+### Result numbers
+
+The logic around result numbers is centralized in [`metrics.py`](metrics.py). Throughput and
+latency numbers are stored in the `raw` field of the JSON file. Information about packet loss is
+under `loss` (see [`loss.py`](loss.py) for the format).
+
+We normally use `report.py` to summarize the results as a web document with tables and graphs, but
+you can obviously use your own python scripts to directly analyze the JSON files themselves.
 
 ## Comparing two sets of runs (`compare.py`)
 

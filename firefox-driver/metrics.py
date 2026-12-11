@@ -4,12 +4,16 @@ Used by report.py, compare.py and main.py, so they all report the same
 numbers. Each function takes one result JSON (as a dict) and returns one
 number for that run; aggregating across runs is up to the caller.
 
-Why not use the library's own `summary`? Its download/upload figure is the 90th
-percentile of every transfer's speed, pooled across all transfer sizes, so it
-mixes transfers dominated by round-trip time and slow start with long ones that
-reach sustained throughput, and which samples land in the top 10% depends on
-how many transfers each size got. Its latency is `ttfb - serverTime` floored at
-0, which underflows (see `latency_points`).
+Why not use the library's own aggregates (`getSummary()` and the `*Points`
+getters)? Some reasons:
+- Its download/upload figure is the 90th percentile of every transfer's speed,
+  pooled across all transfer sizes, so it mixes transfers dominated by round-trip
+  time and slow start with long ones that reach sustained throughput.
+- Its latency is `ttfb - serverTime` floored at 0, which underflows.
+- Its loaded-latency points (`getDownLoadedLatencyPoints()`/`getUpLoadedLatencyPoints()`) skip every
+  transfer size where any transfer took less than `loadedRequestMinDuration`
+  (250 ms), so on fast paths the upload list is empty and the summary's
+  `upLoadedLatency` is 0, even though `raw` holds pings for every upload.
 
 The headline numbers here:
 
