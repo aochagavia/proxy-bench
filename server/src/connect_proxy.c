@@ -269,10 +269,16 @@ int main(int argc, char **argv)
 {
     /* We explicitly set the initial UDP payload because it's the way we found to set the MTU,
      * which would otherwise be too small.
-     * We also set a fixed receive buffer of 2 MiB for TCP connections, to prevent buffer bloat. */
-    bench_listen_opts_t opts = {
-        .name = "connect-proxy", .host = LISTEN_HOST, .port = LISTEN_PORT, .cpu = -1, .initial_udp_payload = 1452,
-        .stats_socket = STATS_SOCKET, .outgoing_tcp_rcvbuf = 2 * 1024 * 1024};
+     * To prevent buffer bloat, TCP connections in both directions (from Firefox, to origins) get a fixed receive buffer of
+     * 2 MiB, and their unsent data is capped at 128 KiB (see also the stream windows below). */
+    bench_listen_opts_t opts = {.name = "connect-proxy",
+                                .host = LISTEN_HOST,
+                                .port = LISTEN_PORT,
+                                .cpu = -1,
+                                .initial_udp_payload = 1452,
+                                .stats_socket = STATS_SOCKET,
+                                .accepted_tcp = {.rcvbuf = 2 * 1024 * 1024, .notsent_lowat = 128 * 1024},
+                                .outgoing_tcp = {.rcvbuf = 2 * 1024 * 1024, .notsent_lowat = 128 * 1024}};
 
     bench_set_log_name(opts.name);
     for (int i = 1; i < argc; ++i) {
@@ -299,6 +305,11 @@ int main(int argc, char **argv)
     h2o_config_init(&config);
     config.server_name = h2o_iovec_init(H2O_STRLIT("connect-proxy (h2o)"));
     config.max_request_entity_size = SIZE_MAX;
+    /* The flow-control window h2o grants a tunnel for client -> origin data (16 MiB by default). Data the origin connection can't
+     * take yet waits in h2o, up to this much per tunnel. For HTTP/3, h2o also uses it as the connection-level window (`max_data`).
+     */
+    config.http2.active_stream_window_size = 4 * 1024 * 1024;
+    config.http3.active_stream_window_size = 4 * 1024 * 1024;
     h2o_hostconf_t *hostconf = h2o_config_register_host(&config, h2o_iovec_init(H2O_STRLIT("default")), 65535);
 
     h2o_proxy_config_vars_t proxy_config = {

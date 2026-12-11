@@ -9,6 +9,9 @@ Main features common to both servers:
 - HTTP/1.1 endpoint to retrieve connection stats (`GET /__stats[?since=ID]`), exposed through a unix socket (`/tmp/proxy-bench-speedtest-server-stats.sock` or
 `/tmp/proxy-bench-connect-proxy-stats.sock`). The stats are quicly's
 counters for HTTP/3 connections, and the kernel's `tcp_info` for TCP connections.
+- Buffer bloat prevention:
+  - At most 128 KiB of unsent TCP data (`TCP_NOTSENT_LOWAT`) in the send buffers.
+  - Fixed buffers for UDP sockets (`SO_RCVBUF` and `SO_SNDBUF` are set to 2 MiB).
 
 The speed test server exposes an API compatible with the [`@cloudflare/speedtest`](https://www.npmjs.com/package/@cloudflare/speedtest) client:
 
@@ -22,7 +25,9 @@ Main features of the proxy server:
 - CONNECT-UDP (RFC 9298, `/.well-known/masque/udp/{host}/{port}/`) over HTTP/3, with UDP payloads carried as HTTP Datagrams
   (RFC 9297). The capsule fallback is deliberately not supported.
 - Higher initial MTU in the outer connection, to ensure the inner connection's datagrams fit.
-- A fixed 2 MiB receive buffer (`SO_RCVBUF`) on its TCP connections to the speed test server, to prevent buffer bloat.
+- Buffer bloat prevention:
+  - Fixed receive buffers on TCP connections (`SO_RCVBUF` is set to 2 MiB).
+  - A 4 MiB HTTP/2 and HTTP/3 flow-control window per tunnel (down from h2o's default of 16 MiB).
 - Destinations are restricted by an allowlist that is checked against resolved IP addresses. It allows the speed test
   server (`198.18.2.2:8443`) and the page the Firefox driver serves (`198.18.1.1:8080`), which Firefox loads through the
   proxy too.

@@ -397,8 +397,7 @@ static int open_udp_listener(const char *host, unsigned short port)
             fatal("failed to set IPV6_RECVPKTINFO: %s", strerror(errno));
         setsockopt(fd, IPPROTO_IPV6, IPV6_RECVTCLASS, &on, sizeof(on));
     }
-    /* large socket buffers to avoid drops at high throughput (capped by net.core.{r,w}mem_max) */
-    int bufsz = 16 * 1024 * 1024;
+    int bufsz = 2 * 1024 * 1024;
     setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bufsz, sizeof(bufsz));
     setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bufsz, sizeof(bufsz));
     if (bind(fd, ai->ai_addr, ai->ai_addrlen) != 0)
@@ -455,8 +454,8 @@ static uint64_t next_conn_id = 1;
 static h2o_http3_conn_callbacks_t tracked_conn_callbacks; /* H2O_HTTP3_CONN_CALLBACKS, with destroy_connection wrapped */
 /* the TCP port of the listener, which tells accepted TCP connections from outgoing ones */
 static unsigned short tracked_listen_port;
-/* see bench_listen_opts_t.outgoing_tcp_rcvbuf and accepted_tcp_notsent_lowat */
-static int outgoing_tcp_rcvbuf, accepted_tcp_notsent_lowat;
+/* see bench_listen_opts_t.accepted_tcp and outgoing_tcp */
+static bench_tcp_sockopts_t accepted_tcp_opts, outgoing_tcp_opts;
 
 static uint64_t now_ms(void)
 {
@@ -547,12 +546,12 @@ static void on_socket_create(h2o_socket_t *sock)
     t->outgoing = local_port != tracked_listen_port;
     fill_tcp_peer(t, fd);
 
-    if (t->outgoing && outgoing_tcp_rcvbuf != 0 &&
-        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &outgoing_tcp_rcvbuf, sizeof(outgoing_tcp_rcvbuf)) != 0)
-        bench_log("failed to set SO_RCVBUF on an outgoing TCP connection: %s", strerror(errno));
-    if (!t->outgoing && accepted_tcp_notsent_lowat != 0 &&
-        setsockopt(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &accepted_tcp_notsent_lowat, sizeof(accepted_tcp_notsent_lowat)) != 0)
-        bench_log("failed to set TCP_NOTSENT_LOWAT on an accepted TCP connection: %s", strerror(errno));
+    const char *kind = t->outgoing ? "outgoing" : "accepted";
+    const bench_tcp_sockopts_t *o = t->outgoing ? &outgoing_tcp_opts : &accepted_tcp_opts;
+    if (o->rcvbuf != 0 && setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &o->rcvbuf, sizeof(o->rcvbuf)) != 0)
+        bench_log("failed to set SO_RCVBUF on an %s TCP connection: %s", kind, strerror(errno));
+    if (o->notsent_lowat != 0 && setsockopt(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &o->notsent_lowat, sizeof(o->notsent_lowat)) != 0)
+        bench_log("failed to set TCP_NOTSENT_LOWAT on an %s TCP connection: %s", kind, strerror(errno));
 }
 
 /* h2o_socket_on_dispose_hook: saves the final tcp_info of a tracked TCP connection */
@@ -768,10 +767,11 @@ void bench_start_listeners(h2o_context_t *ctx, h2o_globalconf_t *globalconf, con
 
     tracked_conn_callbacks = H2O_HTTP3_CONN_CALLBACKS;
     tracked_conn_callbacks.super.destroy_connection = on_tracked_conn_destroy;
-    if (opts->stats_socket != NULL || opts->outgoing_tcp_rcvbuf != 0 || opts->accepted_tcp_notsent_lowat != 0) {
+    if (opts->stats_socket != NULL || opts->accepted_tcp.rcvbuf != 0 || opts->accepted_tcp.notsent_lowat != 0 ||
+        opts->outgoing_tcp.rcvbuf != 0 || opts->outgoing_tcp.notsent_lowat != 0) {
         tracked_listen_port = opts->port;
-        outgoing_tcp_rcvbuf = opts->outgoing_tcp_rcvbuf;
-        accepted_tcp_notsent_lowat = opts->accepted_tcp_notsent_lowat;
+        accepted_tcp_opts = opts->accepted_tcp;
+        outgoing_tcp_opts = opts->outgoing_tcp;
         h2o_socket_on_create_hook = on_socket_create;
         h2o_socket_on_dispose_hook = on_socket_dispose;
     }

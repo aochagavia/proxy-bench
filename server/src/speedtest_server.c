@@ -259,7 +259,7 @@ int main(int argc, char **argv)
 {
     bench_listen_opts_t opts = {
         .name = "speedtest-server", .host = LISTEN_HOST, .port = LISTEN_PORT, .cpu = -1, .stats_socket = STATS_SOCKET,
-        .accepted_tcp_notsent_lowat = 128 * 1024};
+        .accepted_tcp = {.notsent_lowat = 128 * 1024}};
     const char *docroot = NULL;
 
     bench_set_log_name(opts.name);

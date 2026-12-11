@@ -10,6 +10,11 @@
 #include "h2o.h"
 #include "h2o/http3_server.h"
 
+/* socket options for a kind of TCP connection, see bench_listen_opts_t.accepted_tcp */
+typedef struct {
+    int rcvbuf, notsent_lowat;
+} bench_tcp_sockopts_t;
+
 typedef struct {
     const char *name;    /* program name, used in log lines */
     const char *host;    /* address to listen on, TCP and UDP (set up by netsim/netsim.py) */
@@ -24,13 +29,15 @@ typedef struct {
      * bench_start_listeners); NULL = none. A unix socket, rather than a port on `host`, keeps the stats requests off the simulated
      * links, so they don't add to the counters they report. */
     const char *stats_socket;
-    /* SO_RCVBUF for the TCP connections this program opens (the proxy's CONNECT tunnels to origins), 0 = the kernel's default (with
-     * receive autotuning). Like any SO_RCVBUF, the kernel doubles it and turns autotuning off for the socket. */
-    int outgoing_tcp_rcvbuf;
-    /* TCP_NOTSENT_LOWAT for the TCP connections this program accepts, 0 = the kernel's default (no limit). It caps the data
-     * written to the socket but not yet sent, so that data waits in h2o instead, where HTTP/2 can still schedule other streams
-     * ahead of it. */
-    int accepted_tcp_notsent_lowat;
+    /* Socket options for the TCP connections this program accepts (from clients) and opens (the proxy's CONNECT tunnels to
+     * origins), to prevent buffer bloat; 0 = the kernel's default.
+     *
+     * - SO_RCVBUF (default: receive autotuning) caps the receive window, and with it how much the peer keeps in flight, which in
+     *   turn keeps the peer's send buffer from growing. Like any SO_RCVBUF, the kernel doubles it and turns autotuning off for
+     *   the socket.
+     * - TCP_NOTSENT_LOWAT (default: no limit) caps the data written to the socket but not yet sent, so that data waits in h2o
+     *   instead, where HTTP/2 can still schedule other streams ahead of it, and where flow control keeps it bounded. */
+    bench_tcp_sockopts_t accepted_tcp, outgoing_tcp;
 } bench_listen_opts_t;
 
 /**
